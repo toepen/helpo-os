@@ -1,0 +1,43 @@
+import { Navigate, Route, Routes } from "react-router-dom";
+
+import { DashboardLayout } from "@/components/layout/dashboard-layout";
+import { ProtectedRoute } from "@/features/auth/protected-route";
+import { LoginPage } from "@/features/auth/login-page";
+import { KanbanBoard } from "@/features/kanban/board";
+import { MenuManager } from "@/features/menu/menu-manager";
+import { MenuImportWizard } from "@/features/menu/menu-import";
+import { SettingsPage } from "@/features/settings/settings-page";
+import { ReportsPage } from "@/features/reports/reports-page";
+
+const App = () => {
+  return (
+    <Routes>
+      <Route path="/login" element={<LoginPage />} />
+      <Route
+        path="/dashboard"
+        element={
+          <ProtectedRoute>
+            <DashboardLayout />
+          </ProtectedRoute>
+        }
+      >
+        <Route index element={<Navigate to="/dashboard/orders" replace />} />
+        <Route path="orders" element={<KanbanBoard />} />
+        <Route
+          path="menu"
+          element={
+            <div className="space-y-4">
+              <MenuImportWizard />
+              <MenuManager />
+            </div>
+          }
+        />
+        <Route path="settings" element={<SettingsPage />} />
+        <Route path="reports" element={<ReportsPage />} />
+      </Route>
+      <Route path="*" element={<Navigate to="/login" />} />
+    </Routes>
+  );
+};
+
+export default App;

@@ -1,0 +1,41 @@
+from pydantic_settings import BaseSettings
+
+
+class Settings(BaseSettings):
+    # App Config
+    ENV: str = "dev"
+    PROJECT_NAME: str = "GastroDirect"
+
+    # GCP Config
+    GCP_PROJECT: str
+    GCP_REGION: str = "europe-west3"  # Frankfurt
+    CLOUD_TASKS_QUEUE: str = "whatsapp-queue"
+    WORKER_SERVICE_URL: str  # The internal URL of your Cloud Run Worker service
+    TASK_SA_EMAIL: str  # Service Account for OIDC Auth
+    WHATSAPP_PHONE_ID: str  # Phone ID used for outbound notifications
+    GCS_BUCKET_NAME: str  # Bucket for menu item images
+    GOOGLE_MAPS_API_KEY: str  # Geocoding
+    REDIS_HOST: str = "localhost"  # In prod: Memorystore IP
+    REDIS_PORT: int = 6379
+    DATABASE_URL: str | None = None  # Optional override for Alembic/migrations
+    INVOICE_BUCKET_NAME: str | None = None  # Optional override for invoices (falls back to GCS_BUCKET_NAME)
+    STRIPE_SECRET_KEY: str | None = None  # Optional for online payments
+    STRIPE_WEBHOOK_SECRET: str | None = None  # For verifying Stripe webhooks
+
+    # Database (Cloud SQL)
+    DB_USER: str
+    DB_NAME: str = "gastro"
+    INSTANCE_CONNECTION_NAME: str  # e.g., project:region:instance
+
+    # WhatsApp / Meta
+    WHATSAPP_VERIFY_TOKEN: str
+    WHATSAPP_API_TOKEN: str
+
+    # AI
+    OPENAI_API_KEY: str
+
+    class Config:
+        env_file = ".env"
+
+
+settings = Settings()

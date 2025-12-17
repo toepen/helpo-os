@@ -1,0 +1,9 @@
+export type OrderCardData = {
+  id: string;
+  items: { name: string; quantity: number; notes?: string }[];
+  total_cents: number;
+  address?: string;
+  createdAt: string;
+  customerHash: string;
+  pickup_time?: string;
+};

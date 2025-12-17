@@ -1,0 +1,27 @@
+# IIntelliJ
+.idea
+
+# Node / frontend
+frontend/node_modules
+frontend/dist
+frontend/.vite
+frontend/.env
+
+# Python / backend
+backend/.venv
+backend/__pycache__
+backend/.env
+backend/.pytest_cache
+backend/.mypy_cache
+
+# macOS / system
+.DS_Store
+
+# VSCode / editor
+.vscode
+
+# Alembic cache
+backend/migrations/versions/__pycache__
+
+# tech docs
+*.md

@@ -1,0 +1,211 @@
+from datetime import datetime
+from enum import Enum as PyEnum
+from typing import List, Optional
+
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, text
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.ext.asyncio import AsyncAttrs
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+import enum
+
+
+class Base(AsyncAttrs, DeclarativeBase):
+    """Base for all models."""
+
+
+class TenantMixin:
+    """Ensures every table has a tenant_id and indexes it."""
+
+    tenant_id: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+
+
+class Tenant(Base):
+    """Represents the Restaurant/Imbiss."""
+
+    __tablename__ = "tenants"
+
+    id: Mapped[str] = mapped_column(String(50), primary_key=True)  # e.g., 'dusseldorf-kebab-01'
+    whatsapp_phone_id: Mapped[str] = mapped_column(String(50), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    # Config for tone: 'DU' (Casual) or 'SIE' (Formal)
+    language_style: Mapped[str] = mapped_column(String(10), default="DU")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    lat: Mapped[float] = mapped_column(Float, nullable=True)  # Restaurant latitude
+    lng: Mapped[float] = mapped_column(Float, nullable=True)  # Restaurant longitude
+    delivery_radius_km: Mapped[float] = mapped_column(Float, default=5.0)  # Default 5km radius
+    menu_image_url: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    tax_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    users: Mapped[List["User"]] = relationship(back_populates="tenant")
+    customers: Mapped[List["Customer"]] = relationship(back_populates="tenant")
+    users: Mapped[List["User"]] = relationship(back_populates="tenant")
+
+
+class Menu(Base, TenantMixin):
+    __tablename__ = "menus"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    items: Mapped[List["MenuItem"]] = relationship(back_populates="menu")
+
+
+class MenuItem(Base, TenantMixin):
+    __tablename__ = "menu_items"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    category: Mapped[str] = mapped_column(String(50), default="Allgemein")  # e.g. "Hauptgerichte", "Getränke"
+    menu_id: Mapped[int] = mapped_column(ForeignKey("menus.id"))
+    name: Mapped[str] = mapped_column(String(100))
+    description: Mapped[Optional[str]] = mapped_column(String(255))
+    price_cents: Mapped[int] = mapped_column(Integer)
+    image_url: Mapped[Optional[str]] = mapped_column(String)  # Google Cloud Storage URL
+    is_available: Mapped[bool] = mapped_column(Boolean, default=True)  # The "86" (Sold Out) toggle
+    allergens: Mapped[list[str]] = mapped_column(ARRAY(String), default=[])
+    dietary_tags: Mapped[list[str]] = mapped_column(ARRAY(String), default=[])
+    chef_notes: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    is_alcohol: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    menu: Mapped["Menu"] = relationship(back_populates="items")
+
+
+class OrderType(str, enum.Enum):
+    DELIVERY = "DELIVERY"
+    PICKUP = "PICKUP"
+    DINE_IN = "DINE_IN"
+
+
+class Order(Base, TenantMixin):
+    __tablename__ = "orders"
+
+    id: Mapped[str] = mapped_column(String(50), primary_key=True)  # UUID
+    customer_phone_hash: Mapped[str] = mapped_column(String(64), index=True)  # GDPR: Hash phone
+    customer_phone_id: Mapped[Optional[str]] = mapped_column(ForeignKey("customers.phone_id"), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="NEW")  # NEW, COOKING, READY, DELIVERED
+    total_cents: Mapped[int] = mapped_column(Integer, default=0)
+    raw_text_input: Mapped[Optional[str]] = mapped_column(String, nullable=True)  # For debug, purge after 30 days
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+    delivery_address_json: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    invoice_url: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    order_type: Mapped[OrderType] = mapped_column(
+        PgEnum(OrderType, name="order_type_enum"), default=OrderType.DELIVERY, nullable=False
+    )
+    requested_pickup_time: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    customer_name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+
+    items: Mapped[List["OrderItem"]] = relationship(back_populates="order")
+    customer: Mapped[Optional["Customer"]] = relationship("Customer", back_populates="orders")
+
+
+class OrderItem(Base, TenantMixin):
+    __tablename__ = "order_items"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    order_id: Mapped[str] = mapped_column(ForeignKey("orders.id"))
+    item_name: Mapped[str] = mapped_column(String(100))  # Snapshot name in case menu changes
+    quantity: Mapped[int] = mapped_column(Integer)
+    customization: Mapped[Optional[str]] = mapped_column(String)  # e.g. "Ohne Zwiebeln"
+
+    order: Mapped["Order"] = relationship(back_populates="items")
+
+
+class FailedEvent(Base, TenantMixin):
+    __tablename__ = "failed_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    payload: Mapped[dict] = mapped_column(JSON)
+    error: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+
+
+class TenantSettings(Base, TenantMixin):
+    """
+    Stores the 'Brain' of the restaurant.
+    """
+
+    __tablename__ = "tenant_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    opening_hours: Mapped[str] = mapped_column(String, default="Mo-So: 12:00 - 22:00")
+    payment_methods: Mapped[str] = mapped_column(String, default="Barzahlung, PayPal")
+    address_imprint: Mapped[str] = mapped_column(String, default="Musterstr. 1, Berlin")
+    ai_persona_instructions: Mapped[str] = mapped_column(String, default="Sei höflich und effizient.")
+    payment_config: Mapped[dict] = mapped_column(
+        JSONB,
+        default={
+            "cash_enabled": True,
+            "card_at_door_enabled": False,
+            "paypal_enabled": False,
+            "stripe_enabled": False,
+            "stripe_account_id": None,
+            "sells_alcohol": False,
+        },
+    )
+
+
+class MenuModifier(Base, TenantMixin):
+    """
+    Configurable options for menu items.
+    """
+
+    __tablename__ = "menu_modifiers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String)
+    price_delta_cents: Mapped[int] = mapped_column(Integer)
+    category: Mapped[str] = mapped_column(String)
+
+
+class UserRole(str, PyEnum):
+    OWNER = "OWNER"
+    KITCHEN = "KITCHEN"
+
+
+class User(Base):
+    """
+    Mapping between Identity Provider (Firebase) and our Tenant.
+    """
+
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)  # Firebase UID
+    email: Mapped[str] = mapped_column(String, unique=True, index=True)
+    full_name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), nullable=False)
+    role: Mapped[str] = mapped_column(String, default=UserRole.OWNER.value)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+
+    tenant: Mapped["Tenant"] = relationship(back_populates="users")
+
+
+class Customer(Base, TenantMixin):
+    __tablename__ = "customers"
+
+    phone_id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    marketing_opt_in: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_order_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    first_name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    total_orders: Mapped[int] = mapped_column(Integer, default=0)
+
+    orders: Mapped[List["Order"]] = relationship("Order", back_populates="customer")
+    tenant: Mapped["Tenant"] = relationship(back_populates="customers")
+
+class BroadcastCampaign(Base, TenantMixin):
+    __tablename__ = "broadcasts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String)
+    template_name: Mapped[str] = mapped_column(String)
+    target_audience: Mapped[str] = mapped_column(String, default="ALL")  # ALL, LOST_CUSTOMERS
+    sent_count: Mapped[int] = mapped_column(Integer, default=0)
+    cost_eur: Mapped[float] = mapped_column(Float, default=0.0)
+    status: Mapped[str] = mapped_column(String, default="DRAFT")  # PENDING, SENDING, COMPLETED
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+
+
+class Review(Base, TenantMixin):
+    __tablename__ = "reviews"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    order_id: Mapped[str] = mapped_column(ForeignKey("orders.id"))
+    rating: Mapped[int] = mapped_column(Integer)
+    comment: Mapped[Optional[str]] = mapped_column(String)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))

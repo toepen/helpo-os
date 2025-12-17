@@ -1,0 +1,149 @@
+import { useEffect, useState } from "react";
+import { DragDropContext, Droppable, DropResult } from "@hello-pangea/dnd";
+
+import { OrderCard } from "@/components/order-card";
+import { api } from "@/lib/api";
+import { OrderCardData } from "@/features/orders/types";
+import { format } from "date-fns";
+
+// Column Definitions
+const COLUMNS = {
+  NEW: { id: "NEW", title: "🔔 Neu", color: "bg-red-50" },
+  COOKING: { id: "COOKING", title: "🔥 In Zubereitung", color: "bg-orange-50" },
+  READY: { id: "READY", title: "✅ Bereit / Fahrer", color: "bg-green-50" },
+  DONE: { id: "DONE", title: "🏁 Abgeschlossen", color: "bg-slate-50" },
+} as const;
+
+type ColumnKey = keyof typeof COLUMNS;
+
+type Order = OrderCardData;
+
+// Basic state mover used for optimistic UI
+const moveOrder = (
+  state: Record<ColumnKey, Order[]>,
+  from: ColumnKey,
+  to: ColumnKey,
+  sourceIdx: number,
+  destIdx: number,
+) => {
+  const newState: Record<ColumnKey, Order[]> = {
+    NEW: [...state.NEW],
+    COOKING: [...state.COOKING],
+    READY: [...state.READY],
+    DONE: [...state.DONE],
+  };
+  const [moved] = newState[from].splice(sourceIdx, 1);
+  newState[to].splice(destIdx, 0, moved);
+  return newState;
+};
+
+export const KanbanBoard = () => {
+  const [orders, setOrders] = useState<Record<ColumnKey, Order[]>>({
+    NEW: [],
+    COOKING: [],
+    READY: [],
+    DONE: [],
+  });
+
+  useEffect(() => {
+    const fetchOrders = async () => {
+      try {
+        const res = await api.get("/api/orders");
+        const data = (res.data as any[]) || [];
+        const mapped: Record<ColumnKey, Order[]> = { NEW: [], COOKING: [], READY: [], DONE: [] };
+        data.forEach((o: any) => {
+          const status = (o.status as ColumnKey) || "NEW";
+          const target = mapped[status] ? status : "NEW";
+          mapped[target].push({
+            id: o.id,
+            customerHash: o.customer_name || o.id,
+            address:
+              o.order_type === "DELIVERY"
+                ? o.delivery_address_json?.formatted || o.delivery_address_json?.street
+                : undefined,
+            items: o.items || [],
+            createdAt: o.created_at || o.createdAt || new Date().toISOString(),
+            total: o.total_cents || o.total || 0,
+            pickup_time: o.requested_pickup_time
+              ? format(new Date(o.requested_pickup_time), "HH:mm")
+              : undefined,
+          });
+        });
+        setOrders(mapped);
+      } catch (err) {
+        console.error("Failed to load orders", err);
+      }
+    };
+    fetchOrders();
+  }, []);
+
+  // Handle Drag End
+  const onDragEnd = async (result: DropResult) => {
+    const { source, destination, draggableId } = result;
+
+    if (!destination) return;
+    if (source.droppableId === destination.droppableId && source.index === destination.index) return;
+
+    const startCol = source.droppableId as ColumnKey;
+    const endCol = destination.droppableId as ColumnKey;
+
+    const optimistic = moveOrder(orders, startCol, endCol, source.index, destination.index);
+    setOrders(optimistic);
+
+    try {
+      await api.patch(`/api/orders/${draggableId}/status`, { status: endCol });
+    } catch (err) {
+      console.error("Failed to sync status", err);
+      // Optionally revert state here
+    }
+  };
+
+  return (
+    <div className="h-screen flex flex-col bg-slate-100">
+      <header className="bg-white p-4 border-b flex justify-between items-center sticky top-0 z-10">
+        <h1 className="text-2xl font-black text-slate-800 tracking-tight">
+          GASTRO<span className="text-blue-600">DIRECT</span>
+        </h1>
+        <div className="flex gap-2">
+          <span className="w-3 h-3 bg-green-500 rounded-full animate-pulse" />
+          <span className="text-sm font-bold text-slate-600">Online</span>
+        </div>
+      </header>
+
+      <DragDropContext onDragEnd={onDragEnd}>
+        <div className="flex-1 overflow-x-auto p-4 flex gap-4">
+          {Object.entries(COLUMNS).map(([colId, colDef]) => (
+            <div
+              key={colId}
+              className={`flex-shrink-0 w-80 md:w-96 rounded-xl flex flex-col max-h-full ${colDef.color} shadow-inner`}
+            >
+              <div className="p-4 pb-2">
+                <h2 className="text-lg font-black uppercase text-slate-700 flex justify-between">
+                  {colDef.title}
+                  <span className="bg-white px-2 rounded text-sm border">{orders[colId as ColumnKey]?.length || 0}</span>
+                </h2>
+              </div>
+
+              <Droppable droppableId={colId}>
+                {(provided, snapshot) => (
+                  <div
+                    {...provided.droppableProps}
+                    ref={provided.innerRef}
+                    className={`flex-1 p-3 overflow-y-auto min-h-[150px] transition-colors ${
+                      snapshot.isDraggingOver ? "bg-black/5" : ""
+                    }`}
+                  >
+                    {orders[colId as ColumnKey]?.map((order, index) => (
+                      <OrderCard key={order.id} index={index} {...order} />
+                    ))}
+                    {provided.placeholder}
+                  </div>
+                )}
+              </Droppable>
+            </div>
+          ))}
+        </div>
+      </DragDropContext>
+    </div>
+  );
+};
