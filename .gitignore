@@ -25,3 +25,6 @@ backend/migrations/versions/__pycache__
 
 # tech docs
 *.md
+
+# env examples
+.env*
