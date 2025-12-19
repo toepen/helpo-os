@@ -1,6 +1,7 @@
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from google.cloud import storage
@@ -13,6 +14,7 @@ from app.domain.models import Order, Review
 from app.domain.schemas import OrderStatusUpdate
 from app.worker.reviews import schedule_review_request
 from app.api.deps import get_current_tenant_id
+from datetime import datetime
 
 router = APIRouter()
 
@@ -30,17 +32,28 @@ async def list_orders(
     db: AsyncSession = Depends(get_db),
     tenant_id: str = Depends(get_current_tenant_id),
 ):
-    result = await db.execute(select(Order).where(Order.tenant_id == tenant_id))
+    stmt = select(Order).options(selectinload(Order.items)).where(Order.tenant_id == tenant_id)
+    result = await db.execute(stmt)
     orders = result.scalars().all()
     return [
         {
             "id": o.id,
             "status": o.status,
+            "payment_status": o.payment_status,
             "total_cents": o.total_cents,
             "order_type": o.order_type.value if hasattr(o.order_type, "value") else o.order_type,
             "created_at": o.created_at.isoformat() if o.created_at else None,
             "customer_name": o.customer_name,
             "requested_pickup_time": o.requested_pickup_time.isoformat() if o.requested_pickup_time else None,
+            "delivery_address_json": o.delivery_address_json,
+            "items": [
+                {
+                    "name": item.item_name,
+                    "quantity": item.quantity,
+                    "customization": item.customization,
+                }
+                for item in (o.items or [])
+            ],
         }
         for o in orders
     ]
@@ -68,6 +81,14 @@ async def update_order_status(
     # 2. Update DB
     previous_status = order.status
     order.status = update_data.status
+    # Optional pickup time update
+    if update_data.requested_pickup_time:
+        try:
+            ts = update_data.requested_pickup_time
+            parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            order.requested_pickup_time = parsed
+        except Exception:
+            pass
     await db.commit()
     await db.refresh(order)
 

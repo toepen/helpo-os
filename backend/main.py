@@ -3,23 +3,27 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-import os
-
-from app.api import auth, broadcasts, menu, onboarding, orders, webhooks, stripe_webhook
+from app.api import auth, broadcasts, menu, onboarding, orders, webhooks, stripe_webhook, reports
 from app.core.security import init_firebase_app
 from app.core.database import init_db
 from app.worker import processor
+from app.core.logging import configure_logging, set_trace
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi import Request
+import logging
+
+
+skip_logs = configure_logging(skip_paths=["/health"])
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Initialize Firebase Admin if credentials available
     cred_path = os.getenv("FIREBASE_CREDENTIALS_PATH")
     try:
         init_firebase_app(cred_path)
     except Exception:
         # In non-auth modes or local dev without creds, continue; endpoints requiring auth will fail accordingly.
-        pass
+        logging.getLogger("app").warning("Firebase init skipped or failed")
     # Startup: Init DB (if needed)
     # await init_db()
     yield
@@ -27,6 +31,33 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan, title="GastroDirect")
+
+# Basic CORS for dashboard/API usage
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    path = request.url.path
+    if path in skip_logs:
+        return await call_next(request)
+    trace_header = request.headers.get("X-Cloud-Trace-Context")
+    trace_id = trace_header.split("/")[0] if trace_header else None
+    set_trace(trace_id)
+    logger = logging.getLogger("app.request")
+    logger.info("request_start", extra={"trace_id": trace_id, "path": path, "method": request.method})
+    response = await call_next(request)
+    logger.info(
+        "request_end",
+        extra={"trace_id": trace_id, "path": path, "method": request.method, "status": response.status_code},
+    )
+    return response
 
 # Mode Selection
 MODE = os.getenv("MODE", "API")  # 'API' or 'WORKER'
@@ -39,6 +70,7 @@ if MODE == "API":
     app.include_router(menu.router, prefix="/api/menu", tags=["Menu"])
     app.include_router(onboarding.router, prefix="/api/onboarding", tags=["Onboarding"])
     app.include_router(broadcasts.router, prefix="/api/broadcasts", tags=["Broadcasts"])
+    app.include_router(reports.router, prefix="/api/reports", tags=["Reports"])
 elif MODE == "WORKER":
     app.include_router(processor.router, prefix="/worker", tags=["Worker"])
 else:

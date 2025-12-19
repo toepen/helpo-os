@@ -67,6 +67,9 @@ export const KanbanBoard = () => {
             pickup_time: o.requested_pickup_time
               ? format(new Date(o.requested_pickup_time), "HH:mm")
               : undefined,
+            order_type: o.order_type,
+            status: o.status,
+            payment_status: o.payment_status,
           });
         });
         setOrders(mapped);
@@ -87,6 +90,14 @@ export const KanbanBoard = () => {
     const startCol = source.droppableId as ColumnKey;
     const endCol = destination.droppableId as ColumnKey;
 
+    // Block drag if payment not settled and move is into production columns
+    const dragged = orders[startCol][source.index];
+    const requiresPayment = dragged.payment_status && dragged.payment_status !== "PAID";
+    const blockedTargets: ColumnKey[] = ["COOKING", "READY", "DONE"];
+    if (requiresPayment && blockedTargets.includes(endCol)) {
+        return;
+    }
+
     const optimistic = moveOrder(orders, startCol, endCol, source.index, destination.index);
     setOrders(optimistic);
 
@@ -95,6 +106,31 @@ export const KanbanBoard = () => {
     } catch (err) {
       console.error("Failed to sync status", err);
       // Optionally revert state here
+    }
+  };
+
+  const handlePickupTimeSave = async (order: Order, timeValue: string) => {
+    try {
+      // Combine today with provided time (local) to ISO
+      const today = new Date();
+      const [hh, mm] = timeValue.split(":");
+      today.setHours(Number(hh || 0), Number(mm || 0), 0, 0);
+      await api.patch(`/api/orders/${order.id}/status`, {
+        status: order.status || "NEW",
+        requested_pickup_time: today.toISOString(),
+      });
+      // refresh local state
+      setOrders((prev) => {
+        const copy = { ...prev };
+        (Object.keys(copy) as ColumnKey[]).forEach((col) => {
+          copy[col] = copy[col].map((o) =>
+            o.id === order.id ? { ...o, pickup_time: timeValue } : o,
+          ) as Order[];
+        });
+        return copy;
+      });
+    } catch (err) {
+      console.error("Failed to save pickup time", err);
     }
   };
 
@@ -134,7 +170,16 @@ export const KanbanBoard = () => {
                     }`}
                   >
                     {orders[colId as ColumnKey]?.map((order, index) => (
-                      <OrderCard key={order.id} index={index} {...order} />
+                      <OrderCard
+                        key={order.id}
+                        index={index}
+                        {...order}
+                        onPickupTimeSave={
+                          order.order_type === "PICKUP"
+                            ? (time) => handlePickupTimeSave(order, time)
+                            : undefined
+                        }
+                      />
                     ))}
                     {provided.placeholder}
                   </div>

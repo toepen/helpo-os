@@ -19,6 +19,12 @@ async def send_review_request(payload: dict = Body(...)):
     tenant_id = payload.get("tenant_id")
     if not tenant_id:
         return {"status": "missing_tenant"}
+    # Skip if user opted out recently
+    r = redis.Redis(connection_pool=redis_pool)
+    if await r.get(f"optout:{tenant_id}:{payload.get('phone')}"):
+        await r.close()
+        return {"status": "opted_out"}
+    await r.close()
     await send_interactive_list(
         to=payload["phone"],
         header="Hat es geschmeckt? 🥙",

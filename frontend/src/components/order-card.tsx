@@ -22,9 +22,32 @@ interface OrderProps {
   createdAt: string; // ISO String
   total: number; // In Cents
   pickup_time?: string;
+  order_type?: string;
+  onPickupTimeSave?: (time: string) => void;
+  payment_status?: string;
 }
 
-export const OrderCard = ({ id, index, address, items, createdAt, total, pickup_time }: OrderProps) => {
+export const OrderCard = ({
+  id,
+  index,
+  address,
+  items,
+  createdAt,
+  total,
+  pickup_time,
+  order_type,
+  onPickupTimeSave,
+  payment_status,
+}: OrderProps) => {
+  const paymentBadge =
+    payment_status === "PAID"
+      ? "bg-green-100 text-green-800 border-green-200"
+      : payment_status === "FAILED"
+        ? "bg-red-100 text-red-700 border-red-200"
+        : payment_status === "REFUNDED"
+          ? "bg-amber-100 text-amber-800 border-amber-200"
+          : "bg-slate-100 text-slate-700 border-slate-200";
+
   return (
     <Draggable draggableId={id} index={index}>
       {(provided, snapshot) => (
@@ -49,9 +72,16 @@ export const OrderCard = ({ id, index, address, items, createdAt, total, pickup_
                   {formatDistanceToNow(new Date(createdAt), { addSuffix: true, locale: de })}
                 </div>
               </div>
-              <Badge variant="secondary" className="text-lg font-mono">
-                {(total / 100).toFixed(2).replace(".", ",")} €
-              </Badge>
+              <div className="flex flex-col items-end gap-1">
+                <Badge variant="secondary" className="text-lg font-mono">
+                  {(total / 100).toFixed(2).replace(".", ",")} €
+                </Badge>
+                {payment_status && (
+                  <Badge variant="outline" className={cn("text-[11px] border", paymentBadge)}>
+                    {payment_status}
+                  </Badge>
+                )}
+              </div>
             </CardHeader>
 
             <CardContent className="p-4 pt-2">
@@ -88,6 +118,19 @@ export const OrderCard = ({ id, index, address, items, createdAt, total, pickup_
                   </span>
                 </div>
               )}
+
+              {/* Inline pickup time setter */}
+              {!address && order_type === "PICKUP" && onPickupTimeSave ? (
+                <div className="mt-3 flex items-center gap-2 text-xs">
+                  <label className="text-slate-500 font-semibold">Abholzeit:</label>
+                  <input
+                    type="time"
+                    defaultValue={pickup_time}
+                    className="border rounded px-2 py-1 text-xs"
+                    onBlur={(e) => e.target.value && onPickupTimeSave(e.target.value)}
+                  />
+                </div>
+              ) : null}
             </CardContent>
           </Card>
         </div>

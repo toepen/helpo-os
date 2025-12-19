@@ -18,6 +18,8 @@ const SIDEBAR_ITEMS = [
   { label: "Live Orders", href: "/dashboard/orders", icon: LayoutDashboard },
   { label: "Speisekarte", href: "/dashboard/menu", icon: UtensilsCrossed },
   { label: "Berichte", href: "/dashboard/reports", icon: FileText },
+  { label: "Broadcasts", href: "/dashboard/broadcasts", icon: FileText },
+  { label: "Feedback", href: "/dashboard/reviews", icon: FileText },
   { label: "Einstellungen", href: "/dashboard/settings", icon: Settings },
 ];
 

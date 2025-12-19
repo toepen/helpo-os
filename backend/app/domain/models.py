@@ -2,8 +2,8 @@ from datetime import datetime
 from enum import Enum as PyEnum
 from typing import List, Optional
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, text
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, text, UniqueConstraint
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, ENUM as PgEnum
 from sqlalchemy.ext.asyncio import AsyncAttrs
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 import enum
@@ -72,13 +72,24 @@ class OrderType(str, enum.Enum):
     DINE_IN = "DINE_IN"
 
 
+class PaymentStatus(str, enum.Enum):
+    UNPAID = "UNPAID"
+    PENDING = "PENDING"
+    PAID = "PAID"
+    FAILED = "FAILED"
+    REFUNDED = "REFUNDED"
+    REFUNDED_PARTIAL = "REFUNDED_PARTIAL"
+    DISPUTED = "DISPUTED"
+
+
 class Order(Base, TenantMixin):
     __tablename__ = "orders"
 
     id: Mapped[str] = mapped_column(String(50), primary_key=True)  # UUID
     customer_phone_hash: Mapped[str] = mapped_column(String(64), index=True)  # GDPR: Hash phone
     customer_phone_id: Mapped[Optional[str]] = mapped_column(ForeignKey("customers.phone_id"), nullable=True)
-    status: Mapped[str] = mapped_column(String(20), default="NEW")  # NEW, COOKING, READY, DELIVERED
+    status: Mapped[str] = mapped_column(String(20), default="NEW")  # NEW, COOKING, READY, DONE, CANCELLED
+    payment_status: Mapped[str] = mapped_column(String(20), default=PaymentStatus.UNPAID.value)
     total_cents: Mapped[int] = mapped_column(Integer, default=0)
     raw_text_input: Mapped[Optional[str]] = mapped_column(String, nullable=True)  # For debug, purge after 30 days
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
@@ -89,6 +100,8 @@ class Order(Base, TenantMixin):
     )
     requested_pickup_time: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     customer_name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    refund_cents: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    disputed: Mapped[bool] = mapped_column(Boolean, default=False)
 
     items: Mapped[List["OrderItem"]] = relationship(back_populates="order")
     customer: Mapped[Optional["Customer"]] = relationship("Customer", back_populates="orders")
@@ -102,6 +115,7 @@ class OrderItem(Base, TenantMixin):
     item_name: Mapped[str] = mapped_column(String(100))  # Snapshot name in case menu changes
     quantity: Mapped[int] = mapped_column(Integer)
     customization: Mapped[Optional[str]] = mapped_column(String)  # e.g. "Ohne Zwiebeln"
+    price_cents: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
     order: Mapped["Order"] = relationship(back_populates="items")
 
@@ -203,9 +217,20 @@ class BroadcastCampaign(Base, TenantMixin):
 
 class Review(Base, TenantMixin):
     __tablename__ = "reviews"
+    __table_args__ = (UniqueConstraint("tenant_id", "order_id", name="uq_review_tenant_order"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     order_id: Mapped[str] = mapped_column(ForeignKey("orders.id"))
     rating: Mapped[int] = mapped_column(Integer)
     comment: Mapped[Optional[str]] = mapped_column(String)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+
+
+class WebhookEvent(Base, TenantMixin):
+    __tablename__ = "webhook_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_id: Mapped[str] = mapped_column(String, unique=True, index=True)
+    source: Mapped[str] = mapped_column(String, default="stripe")
+    payload: Mapped[dict] = mapped_column(JSON)
+    processed_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))

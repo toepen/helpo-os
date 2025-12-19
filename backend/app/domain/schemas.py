@@ -10,6 +10,7 @@ class OrderStatusUpdate(BaseModel):
     status: OrderStatus
     # Optional: Admin can add a specific delay time or note
     estimated_time_minutes: int | None = Field(None, description="Optional time estimate for customer")
+    requested_pickup_time: str | None = Field(None, description="ISO datetime for pickup (optional)")
 
 
 class MenuItemCreate(BaseModel):

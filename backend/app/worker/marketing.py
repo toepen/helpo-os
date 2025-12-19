@@ -3,8 +3,10 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 
 from app.core.tasks import enqueue_whatsapp_event  # reuse Cloud Tasks client for fan-out
-from app.core.whatsapp_utils import send_template_message  # to be implemented
+from app.core.whatsapp_utils import send_template_message
+from app.core.redis import redis_pool
 from app.domain.models import BroadcastCampaign, Customer
+import redis.asyncio as redis
 
 
 async def trigger_broadcast(campaign_id: int, tenant_id: str, db):
@@ -21,6 +23,12 @@ async def trigger_broadcast(campaign_id: int, tenant_id: str, db):
     phones = result.scalars().all()
 
     for phone in phones:
+        # Skip recent opt-outs cached in Redis (cheap short-circuit)
+        r = redis.Redis(connection_pool=redis_pool)
+        if await r.get(f"optout:{tenant_id}:{phone}"):
+            await r.close()
+            continue
+        await r.close()
         enqueue_whatsapp_event(
             {"template": campaign.template_name, "broadcast": True, "phone": phone, "tenant_id": tenant_id},
             tenant_id=tenant_id,
@@ -30,3 +38,12 @@ async def trigger_broadcast(campaign_id: int, tenant_id: str, db):
     campaign.sent_count = len(phones)
     await db.commit()
     return {"status": "queued", "recipients": len(phones)}
+
+
+async def process_unsubscribe(phone: str, tenant_id: str):
+    """
+    Mark opt-out for marketing.
+    """
+    r = redis.Redis(connection_pool=redis_pool)
+    await r.setex(f"optout:{tenant_id}:{phone}", 60 * 60 * 24 * 30, "1")
+    await r.close()

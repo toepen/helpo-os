@@ -127,6 +127,7 @@ async def finalize_order_state(state: AgentState):
                     item_name=it.get("name", ""),
                     quantity=it.get("quantity", 1),
                     customization=it.get("customization"),
+                    price_cents=it.get("price_cents"),
                 )
                 db.add(oi)
             await db.commit()
@@ -348,7 +349,26 @@ async def node_process_payment_selection(state: AgentState):
     if state.get("next_step") != "wait_for_payment_selection":
         return {}
 
-    if "Online" in selection and tenant_stripe_id and amount > 0:
+    if "Online" in selection:
+        if not tenant_stripe_id:
+            await send_whatsapp_message(
+                state["customer_phone"], "Online-Zahlung ist aktuell nicht verfügbar. Bitte wähle Bar oder Karte.", state["tenant_id"]
+            )
+            return {"payment_status": "UNPAID"}
+        if amount <= 0:
+            await send_whatsapp_message(
+                state["customer_phone"], "Es gibt einen Fehler bei der Summe. Bitte kurz neu bestellen oder Bar/Karte wählen.", state["tenant_id"]
+            )
+            return {"payment_status": "UNPAID"}
+        # mark pending before link
+        async with AsyncSessionLocal() as db:
+            from app.domain.models import Order, PaymentStatus
+            await db.execute(
+                Order.__table__.update()
+                .where(Order.id == order_id, Order.tenant_id == state["tenant_id"])
+                .values(payment_status=PaymentStatus.PENDING.value)
+            )
+            await db.commit()
         link = await create_payment_link(
             order_id=order_id,
             amount_cents=amount,

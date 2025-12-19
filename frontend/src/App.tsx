@@ -1,13 +1,15 @@
 import { Navigate, Route, Routes } from "react-router-dom";
 
-import { DashboardLayout } from "@/components/layout/dashboard-layout";
-import { ProtectedRoute } from "@/features/auth/protected-route";
-import { LoginPage } from "@/features/auth/login-page";
-import { KanbanBoard } from "@/features/kanban/board";
-import { MenuManager } from "@/features/menu/menu-manager";
-import { MenuImportWizard } from "@/features/menu/menu-import";
-import { SettingsPage } from "@/features/settings/settings-page";
-import { ReportsPage } from "@/features/reports/reports-page";
+import { DashboardLayout } from "./components/layout/dashboard-layout";
+import { ProtectedRoute } from "./features/auth/protected-route";
+import { LoginPage } from "./features/auth/login-page";
+import { KanbanBoard } from "./features/kanban/board";
+import { MenuManager } from "./features/menu/menu-manager";
+import { MenuImportWizard } from "./features/menu/menu-import";
+import { SettingsPage } from "./features/settings/settings-page";
+import { ReportsPage } from "./features/reports/reports-page";
+import { BroadcastsPage } from "./features/broadcasts/broadcasts-page";
+import { ReviewsPage } from "./features/reviews/reviews-page";
 
 const App = () => {
   return (
@@ -33,6 +35,8 @@ const App = () => {
           }
         />
         <Route path="settings" element={<SettingsPage />} />
+        <Route path="broadcasts" element={<BroadcastsPage />} />
+        <Route path="reviews" element={<ReviewsPage />} />
         <Route path="reports" element={<ReportsPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/login" />} />

@@ -2,6 +2,7 @@ import json
 
 import redis.asyncio as redis
 from fastapi import APIRouter, Body, Depends, Request
+from sqlalchemy import select
 from langchain_core.messages import HumanMessage
 
 from app.agent.graph import agent_app
@@ -10,7 +11,9 @@ from app.core.database import AsyncSession, get_db
 from app.core.geo import resolve_delivery_target
 from app.core.redis import redis_pool
 from app.core.whatsapp_utils import send_whatsapp_message
+from app.core.whatsapp_utils import send_template_message
 from app.domain.models import Customer, FailedEvent, Order, OrderItem, Review
+from app.worker.marketing import process_unsubscribe
 
 router = APIRouter()
 
@@ -28,6 +31,15 @@ async def process_task(
     tenant_id = payload.get("tenant_id")
     order_total = payload.get("order_total")
     order_id = payload.get("order_id")
+
+    # Broadcast task handling: send template and exit
+    if payload.get("broadcast"):
+        template = payload.get("template")
+        phone = payload.get("phone")
+        if not template or not phone or not tenant_id:
+            return {"status": "invalid_broadcast"}
+        await send_template_message(phone, template, payload.get("phone_id") or tenant_id, components=payload.get("components"))
+        return {"status": "broadcast_sent"}
 
     # Extract Message details
     try:
@@ -51,6 +63,7 @@ async def process_task(
             if cust:
                 cust.marketing_opt_in = False
                 await db.commit()
+            await process_unsubscribe(sender_phone, tenant_id)
             await send_whatsapp_message(sender_phone, "Du erhältst keine Werbung mehr. Danke!", tenant_id)
             return {"status": "unsubscribed"}
         if reply and reply.get("id", "").startswith("rate_"):
@@ -60,8 +73,15 @@ async def process_task(
             await r.close()
             if order_key:
                 order_id = order_key
-                review = Review(tenant_id=tenant_id, order_id=order_id, rating=stars, comment=None)
-                db.add(review)
+                existing = await db.execute(
+                    select(Review).where(Review.tenant_id == tenant_id, Review.order_id == order_id)
+                )
+                review = existing.scalars().first()
+                if review:
+                    review.rating = stars
+                else:
+                    review = Review(tenant_id=tenant_id, order_id=order_id, rating=stars, comment=None)
+                    db.add(review)
                 await db.commit()
                 if stars >= 4:
                     await send_whatsapp_message(
@@ -86,8 +106,15 @@ async def process_task(
     feedback_order = await r.get(f"feedback:{sender_phone}")
     await r.close()
     if feedback_order and text_body:
-        review = Review(tenant_id=tenant_id, order_id=feedback_order, rating=0, comment=text_body)
-        db.add(review)
+        existing = await db.execute(
+            select(Review).where(Review.tenant_id == tenant_id, Review.order_id == feedback_order)
+        )
+        review = existing.scalars().first()
+        if review:
+            review.comment = text_body
+        else:
+            review = Review(tenant_id=tenant_id, order_id=feedback_order, rating=0, comment=text_body)
+            db.add(review)
         await db.commit()
         r = redis.Redis(connection_pool=redis_pool)
         await r.delete(f"feedback:{sender_phone}")
