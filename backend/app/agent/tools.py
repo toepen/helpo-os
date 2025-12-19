@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import select, func
 
 from app.core.database import AsyncSessionLocal
 from app.core.geo import validate_delivery_address
@@ -60,12 +60,36 @@ async def lookup_item_details(item_name_query: str, tenant_id: str):
     """
     Searches for a menu item and returns its detailed ingredients/allergens/notes.
     """
+    q = (item_name_query or "").strip()
+    if not q:
+        return {"error": "Leerer Suchbegriff."}
+
     async with AsyncSessionLocal() as db:
-        query = select(MenuItem).where(MenuItem.tenant_id == tenant_id, MenuItem.name.ilike(f"%{item_name_query}%"))
-        result = await db.execute(query)
-        item = result.scalars().first()
+        # Prefer trigram similarity if available; fall back to ILIKE
+        try:
+            stmt = (
+                select(MenuItem, func.similarity(MenuItem.name, q).label("sim"))
+                .where(MenuItem.tenant_id == tenant_id)
+                .order_by(func.similarity(MenuItem.name, q).desc())
+                .limit(1)
+            )
+            result = await db.execute(stmt)
+            row = result.first()
+            item = row[0] if row else None
+            sim = row[1] if row else 0
+            if item and sim < 0.2:
+                item = None  # too dissimilar, fall back to ilike
+        except Exception:
+            item = None
+
+        if not item:
+            stmt = select(MenuItem).where(MenuItem.tenant_id == tenant_id, MenuItem.name.ilike(f"%{q}%")).limit(1)
+            res = await db.execute(stmt)
+            item = res.scalars().first()
+
         if not item:
             return {"error": f"Item '{item_name_query}' not found in menu."}
+
         return {
             "name": item.name,
             "price": f"{item.price_cents/100:.2f}€",

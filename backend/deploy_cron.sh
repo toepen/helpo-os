@@ -3,7 +3,7 @@ set -euo pipefail
 
 PROJECT_ID="${PROJECT_ID:-gastro-direct-prod}"
 REGION="${REGION:-europe-west3}"
-IMAGE_URL="gcr.io/$PROJECT_ID/gastro-app"
+IMAGE_URL="gcr.io/$PROJECT_ID/helpo-gastro"
 JOB_NAME="pii-scrubber"
 SCHEDULER_NAME="nightly-scrub"
 SCHED_TZ="Europe/Berlin"

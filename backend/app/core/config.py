@@ -4,7 +4,8 @@ from pydantic_settings import BaseSettings
 class Settings(BaseSettings):
     # App Config
     ENV: str = "dev"
-    PROJECT_NAME: str = "GastroDirect"
+    PROJECT_NAME: str = "Helpo Gastro"
+    FIREBASE_CREDENTIALS_PATH: str | None = None  # optional path for service account
 
     # GCP Config
     GCP_PROJECT: str
@@ -24,7 +25,8 @@ class Settings(BaseSettings):
 
     # Database (Cloud SQL)
     DB_USER: str
-    DB_NAME: str = "gastro"
+    DB_NAME: str = "helpo-gastro"
+    DB_PASSWORD: str | None = None
     INSTANCE_CONNECTION_NAME: str  # e.g., project:region:instance
 
     # WhatsApp / Meta
@@ -36,6 +38,7 @@ class Settings(BaseSettings):
 
     class Config:
         env_file = ".env"
+        extra = "ignore"
 
 
 settings = Settings()

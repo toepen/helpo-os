@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { api } from "@/lib/api";
-import { Loader2, Send } from "lucide-react";
+import { Loader2, Send, Users, Target, Wallet2, CheckCircle, Eye } from "lucide-react";
 import { OptOutBanner } from "./optout-banner";
 
 type Campaign = {
@@ -15,6 +15,8 @@ type Campaign = {
   sent_count: number;
   cost_eur: number;
   status: string;
+  scheduled_for?: string;
+  created_at?: string;
 };
 
 export const BroadcastsPage = () => {
@@ -22,6 +24,7 @@ export const BroadcastsPage = () => {
   const [name, setName] = useState("");
   const [template, setTemplate] = useState("");
   const [audience, setAudience] = useState("ALL");
+  const [scheduledFor, setScheduledFor] = useState<string>("");
   const [sending, setSending] = useState<number | null>(null);
 
   const { data: campaigns, isLoading } = useQuery({
@@ -32,18 +35,23 @@ export const BroadcastsPage = () => {
   const createCampaign = useMutation({
     mutationFn: async () => {
       await api.post("/api/broadcasts", null, {
-        params: { name, template_name: template, target_audience: audience },
+        params: { name, template_name: template, target_audience: audience, scheduled_for: scheduledFor || undefined },
       });
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["campaigns"] });
       setName("");
       setTemplate("");
+      setScheduledFor("");
     },
   });
 
   const previewCost = useMutation({
     mutationFn: async (id: number) => (await api.post(`/api/broadcasts/${id}/cost-preview`)).data,
+  });
+
+  const previewRecipients = useMutation({
+    mutationFn: async (id: number) => (await api.get(`/api/broadcasts/${id}/preview`, { params: { limit: 50 } })).data,
   });
 
   const sendMutation = useMutation({
@@ -83,6 +91,15 @@ export const BroadcastsPage = () => {
               <option value="ALL">Alle Opt-ins</option>
               <option value="LOST_CUSTOMERS">Vermisste Kunden (30+ Tage)</option>
             </select>
+            <div className="flex flex-col text-sm text-slate-700">
+              <label className="text-xs text-slate-500 mb-1">Später senden?</label>
+              <input
+                type="datetime-local"
+                className="border rounded px-3 py-2 text-sm"
+                value={scheduledFor}
+                onChange={(e) => setScheduledFor(e.target.value)}
+              />
+            </div>
           </div>
           <Button onClick={() => createCampaign.mutate()} disabled={createCampaign.isPending || !name || !template}>
             {createCampaign.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
@@ -97,17 +114,32 @@ export const BroadcastsPage = () => {
         ) : (
           campaigns?.map((c) => (
             <Card key={c.id}>
-              <CardHeader className="flex justify-between items-center">
+              <CardHeader className="flex justify-between items-start gap-2">
                 <CardTitle className="flex flex-col">
                   <span>{c.name}</span>
                   <span className="text-xs text-slate-500">Template: {c.template_name}</span>
+                  {c.scheduled_for ? (
+                    <span className="text-xs text-amber-600">Geplant: {new Date(c.scheduled_for).toLocaleString()}</span>
+                  ) : null}
                 </CardTitle>
-                <span className="text-xs uppercase bg-slate-100 text-slate-600 px-2 py-1 rounded">{c.status}</span>
+                <span
+                  className="text-xs uppercase bg-slate-100 text-slate-600 px-2 py-1 rounded"
+                  aria-label={`Status ${c.status}`}
+                >
+                  {c.status}
+                </span>
               </CardHeader>
               <CardContent className="space-y-2">
-                <div className="text-sm text-slate-600">Audience: {c.target_audience}</div>
-                <div className="text-sm text-slate-600">Gesendet: {c.sent_count} · Kosten: {c.cost_eur.toFixed(2)}€</div>
-                <div className="flex gap-2">
+                <div className="flex items-center gap-2 text-sm text-slate-700">
+                  <Users className="h-4 w-4" /> Audience: {c.target_audience}
+                </div>
+                <div className="flex items-center gap-2 text-sm text-slate-700">
+                  <Wallet2 className="h-4 w-4" /> Kosten bisher: {c.cost_eur.toFixed(2)}€
+                </div>
+                <div className="flex items-center gap-2 text-sm text-slate-700">
+                  <CheckCircle className="h-4 w-4 text-green-600" /> Gesendet: {c.sent_count}
+                </div>
+                <div className="flex gap-2 flex-wrap">
                   <Button
                     variant="outline"
                     size="sm"
@@ -116,7 +148,22 @@ export const BroadcastsPage = () => {
                       alert(`Empfänger: ${res.recipients}, Kosten: ${res.cost_eur}€`);
                     }}
                   >
-                    Kosten anzeigen
+                    <Target className="h-4 w-4 mr-1" /> Kosten anzeigen
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={async () => {
+                      const res = await previewRecipients.mutateAsync(c.id);
+                      alert(
+                        `Erste ${res.limit} Empfänger:\n` +
+                          (res.recipients || [])
+                            .map((r: any) => `${r.name || "Unbekannt"} (${r.phone})`)
+                            .join("\n"),
+                      );
+                    }}
+                  >
+                    <Eye className="h-4 w-4 mr-1" /> Empfänger ansehen
                   </Button>
                   <Button
                     size="sm"

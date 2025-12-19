@@ -23,8 +23,13 @@ interface OrderProps {
   total: number; // In Cents
   pickup_time?: string;
   order_type?: string;
+  phone?: string;
   onPickupTimeSave?: (time: string) => void;
   payment_status?: string;
+  onToggleHistory?: () => void;
+  historyOpen?: boolean;
+  historyItems?: { role: string; content: string; created_at?: string }[];
+  historyLoading?: boolean;
 }
 
 export const OrderCard = ({
@@ -38,15 +43,21 @@ export const OrderCard = ({
   order_type,
   onPickupTimeSave,
   payment_status,
+  onToggleHistory,
+  historyOpen,
+  historyItems,
+  historyLoading,
 }: OrderProps) => {
   const paymentBadge =
     payment_status === "PAID"
       ? "bg-green-100 text-green-800 border-green-200"
       : payment_status === "FAILED"
         ? "bg-red-100 text-red-700 border-red-200"
-        : payment_status === "REFUNDED"
+        : payment_status === "REFUNDED" || payment_status === "REFUNDED_PARTIAL"
           ? "bg-amber-100 text-amber-800 border-amber-200"
-          : "bg-slate-100 text-slate-700 border-slate-200";
+          : payment_status === "DISPUTED" || payment_status === "ON_HOLD"
+            ? "bg-yellow-100 text-yellow-800 border-yellow-200"
+            : "bg-slate-100 text-slate-700 border-slate-200";
 
   return (
     <Draggable draggableId={id} index={index}>
@@ -129,6 +140,34 @@ export const OrderCard = ({
                     className="border rounded px-2 py-1 text-xs"
                     onBlur={(e) => e.target.value && onPickupTimeSave(e.target.value)}
                   />
+                </div>
+              ) : null}
+
+              {/* History Toggle */}
+              {onToggleHistory ? (
+                <div className="mt-3 text-xs">
+                  <button
+                    className="text-blue-600 hover:underline font-semibold"
+                    onClick={onToggleHistory}
+                  >
+                    {historyOpen ? "Chat verstecken" : "Chat anzeigen"}
+                  </button>
+                  {historyOpen ? (
+                    <div className="mt-2 max-h-40 overflow-y-auto border rounded p-2 bg-slate-50 space-y-1 text-[11px]">
+                      {historyLoading ? (
+                        <span className="text-slate-500">Lade...</span>
+                      ) : historyItems && historyItems.length ? (
+                        historyItems.map((m, idx) => (
+                          <div key={idx} className="flex gap-1">
+                            <span className="font-bold">{m.role === "human" ? "Gast:" : "Bot:"}</span>
+                            <span className="text-slate-700">{m.content}</span>
+                          </div>
+                        ))
+                      ) : (
+                        <span className="text-slate-500">Keine Einträge.</span>
+                      )}
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
             </CardContent>

@@ -3,8 +3,8 @@
 Revision ID: a1b2c3d4e5f6
 Revises: None
 Create Date: 2024-01-01 12:00:00.000000
-
 """
+
 from alembic import op
 import sqlalchemy as sa
 
@@ -15,9 +15,12 @@ branch_labels = None
 depends_on = None
 
 
+
+
 def upgrade() -> None:
+    # enums
+    #order_type_enum.create(op.get_bind(), checkfirst=True)
     order_type_enum = sa.Enum("DELIVERY", "PICKUP", "DINE_IN", name="order_type_enum")
-    order_type_enum.create(op.get_bind(), checkfirst=True)
 
     op.create_table(
         "tenants",
@@ -86,11 +89,8 @@ def upgrade() -> None:
         sa.Column("payment_methods", sa.String(), default="Barzahlung, PayPal"),
         sa.Column("address_imprint", sa.String(), default="Musterstr. 1, Berlin"),
         sa.Column("ai_persona_instructions", sa.String(), default="Sei höflich und effizient."),
-        sa.Column(
-            "payment_config",
-            sa.JSON(),
-            nullable=True,
-        ),
+        sa.Column("payment_config", sa.JSON(), nullable=True),
+        sa.Column("timezone", sa.String(), nullable=True),
     )
 
     op.create_table(
@@ -117,58 +117,24 @@ def upgrade() -> None:
         sa.Column("invoice_url", sa.String(), nullable=True),
         sa.Column("order_type", order_type_enum, nullable=False, server_default="DELIVERY"),
         sa.Column("requested_pickup_time", sa.DateTime(), nullable=True),
+        sa.Column("refund_cents", sa.Integer(), nullable=True),
+        sa.Column("disputed", sa.Boolean(), nullable=True, server_default=sa.text("false")),
     )
 
     op.create_table(
         "order_items",
-        sa.Column("id", sa.Integer(), primary_key=True, autoincrement=True),
-        sa.Column("tenant_id", sa.String(length=50), sa.ForeignKey("tenants.id"), nullable=False, index=True),
-        sa.Column("order_id", sa.String(), sa.ForeignKey("orders.id")),
+        sa.Column("id", sa.Integer(), primary_key=True),
+        sa.Column("tenant_id", sa.String(length=50), sa.ForeignKey("tenants.id"), nullable=False),
+        sa.Column("order_id", sa.String(length=50), sa.ForeignKey("orders.id"), nullable=False),
         sa.Column("item_name", sa.String(length=100)),
-        sa.Column("quantity", sa.Integer()),
+        sa.Column("quantity", sa.Integer(), nullable=False),
         sa.Column("customization", sa.String(), nullable=True),
+        sa.Column("price_cents", sa.Integer(), nullable=True),
     )
-
-    op.create_table(
-        "broadcasts",
-        sa.Column("id", sa.Integer(), primary_key=True, autoincrement=True),
-        sa.Column("tenant_id", sa.String(length=50), sa.ForeignKey("tenants.id"), nullable=False, index=True),
-        sa.Column("name", sa.String(), nullable=False),
-        sa.Column("template_name", sa.String(), nullable=False),
-        sa.Column("target_audience", sa.String(), nullable=False, server_default="ALL"),
-        sa.Column("sent_count", sa.Integer(), nullable=False, server_default="0"),
-        sa.Column("cost_eur", sa.Float(), nullable=False, server_default="0"),
-        sa.Column("status", sa.String(), nullable=False, server_default="DRAFT"),
-        sa.Column("created_at", sa.DateTime(), server_default=sa.text("now()"), nullable=False),
-    )
-
-    op.create_table(
-        "reviews",
-        sa.Column("id", sa.Integer(), primary_key=True, autoincrement=True),
-        sa.Column("tenant_id", sa.String(length=50), sa.ForeignKey("tenants.id"), nullable=False, index=True),
-        sa.Column("order_id", sa.String(), sa.ForeignKey("orders.id"), nullable=False),
-        sa.Column("rating", sa.Integer(), nullable=False),
-        sa.Column("comment", sa.String(), nullable=True),
-        sa.Column("created_at", sa.DateTime(), server_default=sa.text("now()"), nullable=False),
-    )
-
-    op.create_table(
-        "failed_events",
-        sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
-        sa.Column("tenant_id", sa.String(length=50), nullable=False),
-        sa.Column("payload", sa.JSON(), nullable=False),
-        sa.Column("error", sa.String(length=255), nullable=False),
-        sa.Column("created_at", sa.DateTime(), server_default=sa.text("now()"), nullable=False),
-        sa.PrimaryKeyConstraint("id"),
-    )
-    op.create_index(op.f("ix_failed_events_tenant_id"), "failed_events", ["tenant_id"], unique=False)
 
 
 def downgrade() -> None:
-    op.drop_index(op.f("ix_failed_events_tenant_id"), table_name="failed_events")
-    op.drop_table("failed_events")
-    op.drop_table("reviews")
-    op.drop_table("broadcasts")
+    # Drop tables first (rely on cascade)
     op.drop_table("order_items")
     op.drop_table("orders")
     op.drop_table("menu_modifiers")
@@ -179,4 +145,7 @@ def downgrade() -> None:
     op.drop_index(op.f("ix_users_email"), table_name="users")
     op.drop_table("users")
     op.drop_table("tenants")
-    sa.Enum(name="order_type_enum").drop(op.get_bind(), checkfirst=True)
+    try:
+        sa.Enum(name="order_type_enum").drop(op.get_bind(), checkfirst=True)
+    except Exception:
+        pass

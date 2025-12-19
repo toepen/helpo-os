@@ -5,7 +5,7 @@ asyncpg
 pydantic-settings
 google-cloud-tasks
 google-cloud-secret-manager
-cloud-sql-python-connector["asyncpg"]
+cloud-sql-python-connector[asyncpg]
 google-cloud-storage
 langchain-openai
 langgraph
@@ -19,4 +19,4 @@ reportlab
 pillow
 pdf2image
 stripe
-redis
+pytz

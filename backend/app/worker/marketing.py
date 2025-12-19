@@ -5,7 +5,7 @@ from sqlalchemy import select
 from app.core.tasks import enqueue_whatsapp_event  # reuse Cloud Tasks client for fan-out
 from app.core.whatsapp_utils import send_template_message
 from app.core.redis import redis_pool
-from app.domain.models import BroadcastCampaign, Customer
+from app.domain.models import BroadcastCampaign, Customer, Tenant, MarketingOptOut
 import redis.asyncio as redis
 
 
@@ -21,6 +21,8 @@ async def trigger_broadcast(campaign_id: int, tenant_id: str, db):
 
     result = await db.execute(query)
     phones = result.scalars().all()
+    tenant = await db.get(Tenant, tenant_id)
+    phone_id = tenant.whatsapp_phone_id if tenant else None
 
     for phone in phones:
         # Skip recent opt-outs cached in Redis (cheap short-circuit)
@@ -30,7 +32,13 @@ async def trigger_broadcast(campaign_id: int, tenant_id: str, db):
             continue
         await r.close()
         enqueue_whatsapp_event(
-            {"template": campaign.template_name, "broadcast": True, "phone": phone, "tenant_id": tenant_id},
+            {
+                "template": campaign.template_name,
+                "broadcast": True,
+                "phone": phone,
+                "tenant_id": tenant_id,
+                "phone_id": phone_id,
+            },
             tenant_id=tenant_id,
         )
 
@@ -47,3 +55,15 @@ async def process_unsubscribe(phone: str, tenant_id: str):
     r = redis.Redis(connection_pool=redis_pool)
     await r.setex(f"optout:{tenant_id}:{phone}", 60 * 60 * 24 * 30, "1")
     await r.close()
+    # Persist in DB
+    from app.core.database import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as db:
+        opt = MarketingOptOut(phone=phone, tenant_id=tenant_id, expires_at=datetime.utcnow() + timedelta(days=30))
+        db.add(opt)
+        # Also flip marketing flag on customer if present
+        existing = await db.execute(select(Customer).where(Customer.phone_id == phone, Customer.tenant_id == tenant_id))
+        cust = existing.scalars().first()
+        if cust:
+            cust.marketing_opt_in = False
+        await db.commit()

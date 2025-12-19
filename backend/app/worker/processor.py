@@ -8,8 +8,9 @@ from langchain_core.messages import HumanMessage
 from app.agent.graph import agent_app
 from app.agent.tools import get_tenant_config
 from app.core.database import AsyncSession, get_db
+from app.core.history import append_history_db, get_history_db
 from app.core.geo import resolve_delivery_target
-from app.core.redis import redis_pool
+from app.core.redis import redis_pool, get_history_messages, append_history
 from app.core.whatsapp_utils import send_whatsapp_message
 from app.core.whatsapp_utils import send_template_message
 from app.domain.models import Customer, FailedEvent, Order, OrderItem, Review
@@ -31,6 +32,13 @@ async def process_task(
     tenant_id = payload.get("tenant_id")
     order_total = payload.get("order_total")
     order_id = payload.get("order_id")
+
+    # Scheduled broadcast trigger (cloud task)
+    if payload.get("campaign_id") and payload.get("broadcast_trigger"):
+        from app.worker.marketing import trigger_broadcast
+
+        await trigger_broadcast(payload["campaign_id"], tenant_id, db)
+        return {"status": "broadcast_triggered"}
 
     # Broadcast task handling: send template and exit
     if payload.get("broadcast"):
@@ -156,8 +164,17 @@ async def process_task(
             text_body = f"SYSTEM_EVENT: Cached location: {cached_data.get('address')}"
             last_user_message = text_body
 
+    # Load recent history for context (lightweight)
+    # Prefer Redis history; if empty, fall back to DB
+    prior_messages = await get_history_messages(tenant_id, sender_phone, limit=20)
+    if not prior_messages:
+        try:
+            prior_messages = await get_history_db(db, tenant_id, sender_phone, limit=20)
+        except Exception:
+            prior_messages = []
+
     initial_state = {
-        "messages": [HumanMessage(content=text_body)],
+        "messages": prior_messages + [HumanMessage(content=text_body)],
         "tenant_id": tenant_id,
         "customer_phone": sender_phone,
         "order_cart": payload.get("order_cart") or [],
@@ -180,8 +197,15 @@ async def process_task(
         # 3. Send Reply via WhatsApp API
         await send_whatsapp_message(sender_phone, ai_response, tenant_id)
 
-        # 4. Persist updated history/state to DB
-        # await save_history(sender_phone, result['messages'])
+        # 4. Persist updated history/state to DB (simple transcript)
+        try:
+            await append_history(tenant_id, sender_phone, result["messages"])
+        except Exception:
+            pass
+        try:
+            await append_history_db(db, tenant_id, sender_phone, result["messages"])
+        except Exception:
+            pass
 
         return {"status": "processed"}
     except Exception as exc:

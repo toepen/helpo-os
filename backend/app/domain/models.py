@@ -1,5 +1,4 @@
 from datetime import datetime
-from enum import Enum as PyEnum
 from typing import List, Optional
 
 from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, text, UniqueConstraint
@@ -7,6 +6,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB, ENUM as PgEnum
 from sqlalchemy.ext.asyncio import AsyncAttrs
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 import enum
+from enum import Enum as PyEnum
 
 
 class Base(AsyncAttrs, DeclarativeBase):
@@ -37,7 +37,6 @@ class Tenant(Base):
     tax_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     users: Mapped[List["User"]] = relationship(back_populates="tenant")
     customers: Mapped[List["Customer"]] = relationship(back_populates="tenant")
-    users: Mapped[List["User"]] = relationship(back_populates="tenant")
 
 
 class Menu(Base, TenantMixin):
@@ -80,6 +79,7 @@ class PaymentStatus(str, enum.Enum):
     REFUNDED = "REFUNDED"
     REFUNDED_PARTIAL = "REFUNDED_PARTIAL"
     DISPUTED = "DISPUTED"
+    ON_HOLD = "ON_HOLD"
 
 
 class Order(Base, TenantMixin):
@@ -89,7 +89,11 @@ class Order(Base, TenantMixin):
     customer_phone_hash: Mapped[str] = mapped_column(String(64), index=True)  # GDPR: Hash phone
     customer_phone_id: Mapped[Optional[str]] = mapped_column(ForeignKey("customers.phone_id"), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="NEW")  # NEW, COOKING, READY, DONE, CANCELLED
-    payment_status: Mapped[str] = mapped_column(String(20), default=PaymentStatus.UNPAID.value)
+    payment_status: Mapped[PaymentStatus] = mapped_column(
+        PgEnum(PaymentStatus, name="payment_status_enum", create_type=False),
+        default=PaymentStatus.UNPAID,
+        nullable=False,
+    )
     total_cents: Mapped[int] = mapped_column(Integer, default=0)
     raw_text_input: Mapped[Optional[str]] = mapped_column(String, nullable=True)  # For debug, purge after 30 days
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
@@ -213,6 +217,7 @@ class BroadcastCampaign(Base, TenantMixin):
     cost_eur: Mapped[float] = mapped_column(Float, default=0.0)
     status: Mapped[str] = mapped_column(String, default="DRAFT")  # PENDING, SENDING, COMPLETED
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+    scheduled_for: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
 class Review(Base, TenantMixin):
@@ -234,3 +239,22 @@ class WebhookEvent(Base, TenantMixin):
     source: Mapped[str] = mapped_column(String, default="stripe")
     payload: Mapped[dict] = mapped_column(JSON)
     processed_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+
+
+class ConversationMessage(Base, TenantMixin):
+    __tablename__ = "conversation_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    phone: Mapped[str] = mapped_column(String(50), index=True)
+    role: Mapped[str] = mapped_column(String(10))  # human / ai
+    content: Mapped[str] = mapped_column(String)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+
+
+class MarketingOptOut(Base, TenantMixin):
+    __tablename__ = "marketing_optouts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    phone: Mapped[str] = mapped_column(String(50), index=True)
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))

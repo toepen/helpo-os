@@ -23,8 +23,7 @@ backend/.mypy_cache
 # Alembic cache
 backend/migrations/versions/__pycache__
 
-# tech docs
-*.md
-
-# env examples
-.env*
+# Env files (keep examples)
+.env
+.env.local
+service-account.json

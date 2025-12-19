@@ -7,6 +7,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, StateGraph
 from sqlalchemy import select
+from pydantic import BaseModel, Field
 
 from app.agent.prompts import build_system_prompt
 from app.agent.tools import (
@@ -29,7 +30,7 @@ from app.core.whatsapp_utils import (
     send_interactive_message,
     send_whatsapp_message,
 )
-from app.domain.models import MenuItem, OrderType
+from app.domain.models import MenuItem, OrderType, PaymentStatus
 
 
 class AgentState(TypedDict, total=False):
@@ -98,6 +99,7 @@ async def finalize_order_state(state: AgentState):
 
     async with AsyncSessionLocal() as db:
         from app.domain.models import Order, OrderItem
+        from sqlalchemy import update
 
         existing = await db.get(Order, order_id)
         if not existing:
@@ -133,6 +135,18 @@ async def finalize_order_state(state: AgentState):
             await db.commit()
         else:
             order_id = existing.id
+            # Update totals/pickup time if already created
+            await db.execute(
+                update(Order)
+                .where(Order.id == order_id, Order.tenant_id == tenant_id)
+                .values(
+                    total_cents=total_cents,
+                    requested_pickup_time=existing.requested_pickup_time
+                    if not state.get("requested_pickup_time")
+                    else state.get("requested_pickup_time"),
+                )
+            )
+            await db.commit()
 
     settings = await get_tenant_settings(tenant_id)
     if settings and settings.payment_config:
@@ -337,7 +351,7 @@ async def node_ask_payment(state: AgentState):
         buttons=buttons[:3],
         phone_id=settings.WHATSAPP_PHONE_ID,
     )
-    return {"next_step": "wait_for_payment_selection", "payment_status": "pending"}
+    return {"next_step": "wait_for_payment_selection", "payment_status": PaymentStatus.PENDING.value}
 
 
 async def node_process_payment_selection(state: AgentState):
@@ -354,12 +368,12 @@ async def node_process_payment_selection(state: AgentState):
             await send_whatsapp_message(
                 state["customer_phone"], "Online-Zahlung ist aktuell nicht verfügbar. Bitte wähle Bar oder Karte.", state["tenant_id"]
             )
-            return {"payment_status": "UNPAID"}
+            return {"payment_status": PaymentStatus.UNPAID.value}
         if amount <= 0:
             await send_whatsapp_message(
                 state["customer_phone"], "Es gibt einen Fehler bei der Summe. Bitte kurz neu bestellen oder Bar/Karte wählen.", state["tenant_id"]
             )
-            return {"payment_status": "UNPAID"}
+            return {"payment_status": PaymentStatus.UNPAID.value}
         # mark pending before link
         async with AsyncSessionLocal() as db:
             from app.domain.models import Order, PaymentStatus
@@ -380,7 +394,7 @@ async def node_process_payment_selection(state: AgentState):
             text=f"Hier ist dein Link für Apple Pay / Karte / Klarna:\n{link}",
             phone_id=settings.WHATSAPP_PHONE_ID,
         )
-        return {"payment_status": "waiting_for_payment_webhook"}
+        return {"payment_status": PaymentStatus.PENDING.value}
 
     if "Karte" in selection or "Karte (beim Fahrer)" in selection or "💳" in selection:
         await send_whatsapp_message(
@@ -388,7 +402,7 @@ async def node_process_payment_selection(state: AgentState):
             "Super, der Fahrer bringt das Kartenterminal mit! 💳",
             state["tenant_id"],
         )
-        return {"payment_status": "card_at_door"}
+        return {"payment_status": PaymentStatus.UNPAID.value}
 
     if "Bar" in selection or "💶" in selection:
         await send_whatsapp_message(
@@ -396,35 +410,70 @@ async def node_process_payment_selection(state: AgentState):
             "Alles klar, Barzahlung bei Lieferung. Danke!",
             state["tenant_id"],
         )
-        return {"payment_status": "cash"}
+        return {"payment_status": PaymentStatus.UNPAID.value}
 
     await send_whatsapp_message(
         state["customer_phone"],
         "Wie möchtest du zahlen? 💶 Bar, 💳 Karte beim Fahrer oder 📱 Online.",
         state["tenant_id"],
     )
-    return {"payment_status": "pending"}
+    return {"payment_status": PaymentStatus.PENDING.value}
 
 
 def node_parse_order(state: AgentState):
     """
-    (Optional) A structured extraction node using OpenAI Functions
-    to update the 'order_cart' state variable explicitly.
+    Structured extraction of order items when the cart is empty/ambiguous.
+    Uses OpenAI structured output to keep context window small.
     """
-    return state
+    if state.get("order_cart"):
+        return {}
+
+    class OrderLine(BaseModel):
+        name: str = Field(..., description="Menu item name as written by the guest")
+        quantity: int = Field(default=1, ge=1)
+        customization: str | None = Field(default=None, description="Notes like ohne Zwiebeln")
+
+    class OrderExtraction(BaseModel):
+        items: list[OrderLine]
+
+    last_user = ""
+    for msg in reversed(state.get("messages") or []):
+        if isinstance(msg, HumanMessage):
+            last_user = msg.content
+            break
+
+    if not last_user:
+        return {}
+
+    llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+    extractor = llm.with_structured_output(OrderExtraction)
+    extracted = extractor.invoke(
+        [
+            HumanMessage(
+                content=(
+                    "Extrahiere die bestellten Artikel aus der Nachricht. "
+                    "Gib eine Liste mit name, quantity und optional customization zurück."
+                )
+            ),
+            HumanMessage(content=last_user),
+        ]
+    )
+    cart = [item.model_dump() for item in extracted.items] if extracted and extracted.items else []
+    return {"order_cart": cart}
 
 
 # --- Graph Definition ---
 workflow = StateGraph(AgentState)
 
 workflow.add_node("agent", node_agent)
+workflow.add_node("parse_order", node_parse_order)
 workflow.add_node("finalize_order_state", finalize_order_state)
 workflow.add_node("ask_payment", node_ask_payment)
 workflow.add_node("process_payment_selection", node_process_payment_selection)
-# workflow.add_node("parser", node_parse_order) # Add for structured output
 
 workflow.set_entry_point("agent")
-workflow.add_edge("agent", "finalize_order_state")
+workflow.add_edge("agent", "parse_order")
+workflow.add_edge("parse_order", "finalize_order_state")
 workflow.add_edge("finalize_order_state", "ask_payment")
 workflow.add_edge("ask_payment", "process_payment_selection")
 workflow.add_edge("process_payment_selection", END)

@@ -17,12 +17,14 @@ depends_on = None
 
 def upgrade() -> None:
     # payment_status on orders
-    op.add_column("orders", sa.Column("payment_status", sa.String(length=20), nullable=True))
-    op.execute("UPDATE orders SET payment_status='UNPAID' WHERE payment_status IS NULL")
-    op.alter_column("orders", "payment_status", nullable=False, server_default="UNPAID")
+    if not _has_column("orders", "payment_status"):
+        op.add_column("orders", sa.Column("payment_status", sa.String(length=20), nullable=True))
+        op.execute("UPDATE orders SET payment_status='UNPAID' WHERE payment_status IS NULL")
+        op.alter_column("orders", "payment_status", nullable=False, server_default="UNPAID")
 
     # price snapshot on order_items
-    op.add_column("order_items", sa.Column("price_cents", sa.Integer(), nullable=True))
+    if not _has_column("order_items", "price_cents"):
+        op.add_column("order_items", sa.Column("price_cents", sa.Integer(), nullable=True))
 
     # webhook events table
     op.create_table(
@@ -35,15 +37,32 @@ def upgrade() -> None:
         sa.Column("processed_at", sa.DateTime(), server_default=sa.text("now()"), nullable=False),
         sa.UniqueConstraint("event_id", name="uq_webhook_event_id"),
     )
-    op.create_index("ix_webhook_events_tenant_id", "webhook_events", ["tenant_id"], unique=False)
+    op.create_index("ix_webhook_events_tenant_id", "webhook_events", ["tenant_id"], unique=False, if_not_exists=True)
 
-    # review uniqueness
-    op.create_unique_constraint("uq_review_tenant_order", "reviews", ["tenant_id", "order_id"])
+    # review uniqueness (guard if table exists)
+    if _table_exists("reviews"):
+        op.create_unique_constraint("uq_review_tenant_order", "reviews", ["tenant_id", "order_id"])
 
 
 def downgrade() -> None:
-    op.drop_constraint("uq_review_tenant_order", "reviews", type_="unique")
+    if _table_exists("reviews"):
+        op.drop_constraint("uq_review_tenant_order", "reviews", type_="unique")
     op.drop_index("ix_webhook_events_tenant_id", table_name="webhook_events")
     op.drop_table("webhook_events")
-    op.drop_column("order_items", "price_cents")
-    op.drop_column("orders", "payment_status")
+    if _has_column("order_items", "price_cents"):
+        op.drop_column("order_items", "price_cents")
+    if _has_column("orders", "payment_status"):
+        op.drop_column("orders", "payment_status")
+
+
+def _has_column(table_name: str, column_name: str) -> bool:
+    bind = op.get_bind()
+    insp = sa.inspect(bind)
+    cols = [col["name"] for col in insp.get_columns(table_name)]
+    return column_name in cols
+
+
+def _table_exists(table_name: str) -> bool:
+    bind = op.get_bind()
+    insp = sa.inspect(bind)
+    return table_name in insp.get_table_names()

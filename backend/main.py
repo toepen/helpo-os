@@ -11,6 +11,7 @@ from app.core.logging import configure_logging, set_trace
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi import Request
 import logging
+from app.core.config import settings
 
 
 skip_logs = configure_logging(skip_paths=["/health"])
@@ -18,12 +19,11 @@ skip_logs = configure_logging(skip_paths=["/health"])
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    cred_path = os.getenv("FIREBASE_CREDENTIALS_PATH")
+    cred_path = settings.FIREBASE_CREDENTIALS_PATH or os.getenv("FIREBASE_CREDENTIALS_PATH")
     try:
         init_firebase_app(cred_path)
-    except Exception:
-        # In non-auth modes or local dev without creds, continue; endpoints requiring auth will fail accordingly.
-        logging.getLogger("app").warning("Firebase init skipped or failed")
+    except Exception as exc:
+        logging.getLogger("app").warning(f"Firebase init skipped or failed: {exc}")
     # Startup: Init DB (if needed)
     # await init_db()
     yield

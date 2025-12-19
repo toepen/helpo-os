@@ -12,6 +12,7 @@ const COLUMNS = {
   COOKING: { id: "COOKING", title: "🔥 In Zubereitung", color: "bg-orange-50" },
   READY: { id: "READY", title: "✅ Bereit / Fahrer", color: "bg-green-50" },
   DONE: { id: "DONE", title: "🏁 Abgeschlossen", color: "bg-slate-50" },
+  ON_HOLD: { id: "ON_HOLD", title: "⏸️ On Hold", color: "bg-yellow-50" },
 } as const;
 
 type ColumnKey = keyof typeof COLUMNS;
@@ -31,6 +32,7 @@ const moveOrder = (
     COOKING: [...state.COOKING],
     READY: [...state.READY],
     DONE: [...state.DONE],
+    ON_HOLD: [...state.ON_HOLD],
   };
   const [moved] = newState[from].splice(sourceIdx, 1);
   newState[to].splice(destIdx, 0, moved);
@@ -43,20 +45,25 @@ export const KanbanBoard = () => {
     COOKING: [],
     READY: [],
     DONE: [],
+    ON_HOLD: [],
   });
+  const [openHistoryId, setOpenHistoryId] = useState<string | null>(null);
+  const [history, setHistory] = useState<Record<string, any[]>>({});
+  const [historyLoading, setHistoryLoading] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     const fetchOrders = async () => {
       try {
         const res = await api.get("/api/orders");
         const data = (res.data as any[]) || [];
-        const mapped: Record<ColumnKey, Order[]> = { NEW: [], COOKING: [], READY: [], DONE: [] };
+        const mapped: Record<ColumnKey, Order[]> = { NEW: [], COOKING: [], READY: [], DONE: [], ON_HOLD: [] };
         data.forEach((o: any) => {
           const status = (o.status as ColumnKey) || "NEW";
           const target = mapped[status] ? status : "NEW";
           mapped[target].push({
             id: o.id,
             customerHash: o.customer_name || o.id,
+            phone: o.customer_phone_id,
             address:
               o.order_type === "DELIVERY"
                 ? o.delivery_address_json?.formatted || o.delivery_address_json?.street
@@ -92,12 +99,18 @@ export const KanbanBoard = () => {
 
     // Block drag if payment not settled and move is into production columns
     const dragged = orders[startCol][source.index];
-    const requiresPayment = dragged.payment_status && dragged.payment_status !== "PAID";
-    const blockedTargets: ColumnKey[] = ["COOKING", "READY", "DONE"];
+    const blockedTargets: ColumnKey[] = ["COOKING", "READY", "DONE", "ON_HOLD"];
+    const requiresPayment =
+      dragged.payment_status &&
+      !["PAID"].includes(dragged.payment_status) &&
+      ["REFUNDED", "REFUNDED_PARTIAL", "DISPUTED", "ON_HOLD", "FAILED", "UNPAID", "PENDING"].includes(
+        dragged.payment_status,
+      );
     if (requiresPayment && blockedTargets.includes(endCol)) {
-        return;
+      return;
     }
 
+    const prev = orders;
     const optimistic = moveOrder(orders, startCol, endCol, source.index, destination.index);
     setOrders(optimistic);
 
@@ -106,6 +119,29 @@ export const KanbanBoard = () => {
     } catch (err) {
       console.error("Failed to sync status", err);
       // Optionally revert state here
+      setOrders(prev);
+    }
+  };
+
+  const toggleHistory = async (order: Order) => {
+    const isOpen = openHistoryId === order.id;
+    if (isOpen) {
+      setOpenHistoryId(null);
+      return;
+    }
+    if (history[order.id]) {
+      setOpenHistoryId(order.id);
+      return;
+    }
+    setHistoryLoading((p) => ({ ...p, [order.id]: true }));
+    try {
+      const res = await api.get(`/api/orders/${order.id}/history`);
+      setHistory((p) => ({ ...p, [order.id]: res.data.messages || [] }));
+      setOpenHistoryId(order.id);
+    } catch (err) {
+      console.error("Failed to load history", err);
+    } finally {
+      setHistoryLoading((p) => ({ ...p, [order.id]: false }));
     }
   };
 
@@ -179,6 +215,10 @@ export const KanbanBoard = () => {
                             ? (time) => handlePickupTimeSave(order, time)
                             : undefined
                         }
+                        onToggleHistory={() => toggleHistory(order)}
+                        historyOpen={openHistoryId === order.id}
+                        historyItems={history[order.id]}
+                        historyLoading={historyLoading[order.id]}
                       />
                     ))}
                     {provided.placeholder}

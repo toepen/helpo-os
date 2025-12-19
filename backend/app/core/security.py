@@ -5,9 +5,10 @@ from fastapi import HTTPException, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 try:
-    from firebase_admin import auth, credentials, initialize_app
+    from firebase_admin import auth, credentials, initialize_app, _apps  # type: ignore
 except ImportError:  # pragma: no cover - optional dependency
     auth = None
+    _apps = None
 
 security = HTTPBearer()
 
@@ -16,18 +17,36 @@ security = HTTPBearer()
 def init_firebase_app(cred_path: str | None = None):
     if auth is None:
         raise RuntimeError("firebase-admin not installed")
-    if len(auth._apps):  # type: ignore
+    if _apps is not None and len(_apps):  # type: ignore
         return
     cred = None
-    if cred_path:
-        cred = credentials.Certificate(cred_path)
-    else:
-        json_env = os.getenv("FIREBASE_CREDENTIALS_JSON")
-        if json_env:
-            cred = credentials.Certificate(json.loads(json_env))
+    try:
+        if cred_path:
+            if not os.path.exists(cred_path):
+                raise FileNotFoundError(f"Firebase credentials file not found: {cred_path}")
+            # Peek at JSON to decide whether to use Certificate or ADC (WIP external_account)
+            with open(cred_path, "r") as fh:
+                raw = json.load(fh)
+            cred_type = raw.get("type")
+            if cred_type == "service_account":
+                cred = credentials.Certificate(raw)
+            else:
+                # For Workload Identity / external_account configs, fall back to ADC
+                cred = credentials.ApplicationDefault()
         else:
-            cred = credentials.ApplicationDefault()
-    initialize_app(cred)
+            json_env = os.getenv("FIREBASE_CREDENTIALS_JSON")
+            if json_env:
+                raw = json.loads(json_env)
+                if raw.get("type") == "service_account":
+                    cred = credentials.Certificate(raw)
+                else:
+                    cred = credentials.ApplicationDefault()
+            else:
+                cred = credentials.ApplicationDefault()
+        initialize_app(cred)
+    except Exception as exc:
+        # Surface clear message for misconfiguration; caller may choose to continue
+        raise RuntimeError(f"Failed to init Firebase Admin: {exc}") from exc
 
 
 async def get_current_user(creds: HTTPAuthorizationCredentials = Security(security)):

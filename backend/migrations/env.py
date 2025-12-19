@@ -1,10 +1,17 @@
 import asyncio
+import os
+import sys
+from pathlib import Path
 from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.append(str(ROOT))
 
 from app.core.config import settings
 from app.domain.models import Base
@@ -16,6 +23,14 @@ config = context.config
 # Override URL from environment (best practice)
 if settings.DATABASE_URL:
     config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+else:
+    # Build local dev URL using docker-compose defaults
+    host = os.getenv("DB_HOST", "localhost")
+    port = os.getenv("DB_PORT", "5432")
+    if not settings.DB_PASSWORD:
+        raise RuntimeError("Set DATABASE_URL or DB_PASSWORD for Alembic")
+    url = f"postgresql+asyncpg://{settings.DB_USER}:{settings.DB_PASSWORD}@{host}:{port}/{settings.DB_NAME}"
+    config.set_main_option("sqlalchemy.url", url)
 
 # Interpret the config file for Python logging.
 if config.config_file_name is not None:

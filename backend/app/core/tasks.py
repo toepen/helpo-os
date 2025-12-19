@@ -11,6 +11,11 @@ def enqueue_whatsapp_event(payload: dict, tenant_id: str):
     """
     Pushes the WhatsApp payload to Cloud Tasks.
     """
+    # Local dev bypass: just log and return
+    if settings.ENV == "dev" and not settings.WORKER_SERVICE_URL:
+        print(f"[LOCAL TASK] tenant={tenant_id} payload={payload}")
+        return "local-task"
+
     project = settings.GCP_PROJECT
     queue = settings.CLOUD_TASKS_QUEUE
     location = settings.GCP_REGION
@@ -34,9 +39,9 @@ def enqueue_whatsapp_event(payload: dict, tenant_id: str):
     }
 
     try:
-        response = client.create_task(request={\"parent\": parent, \"task\": task})
+        response = client.create_task(request={"parent": parent, "task": task})
         return response.name
     except Exception as exc:
         # Log critical failure - this means data loss if not handled
-        print(f\"CRITICAL: Failed to enqueue task: {exc}\")
+        print(f"CRITICAL: Failed to enqueue task: {exc}")
         raise
