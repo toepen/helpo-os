@@ -1,8 +1,10 @@
 import json
 import os
+import logging
 
 from fastapi import HTTPException, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from app.core.config import settings
 
 try:
     from firebase_admin import auth, credentials, initialize_app, _apps  # type: ignore
@@ -20,6 +22,10 @@ def init_firebase_app(cred_path: str | None = None):
     if _apps is not None and len(_apps):  # type: ignore
         return
     cred = None
+    options = {}
+    project_id = settings.dict().get("FIREBASE_PROJECT_ID") or os.getenv("FIREBASE_PROJECT_ID") or os.getenv("GOOGLE_CLOUD_PROJECT")
+    if project_id:
+        options["projectId"] = project_id
     try:
         if cred_path:
             if not os.path.exists(cred_path):
@@ -43,7 +49,8 @@ def init_firebase_app(cred_path: str | None = None):
                     cred = credentials.ApplicationDefault()
             else:
                 cred = credentials.ApplicationDefault()
-        initialize_app(cred)
+        initialize_app(cred, options=options or None)
+        logging.getLogger("app").info("Firebase initialized", extra={"project_id": project_id or "default"})
     except Exception as exc:
         # Surface clear message for misconfiguration; caller may choose to continue
         raise RuntimeError(f"Failed to init Firebase Admin: {exc}") from exc
@@ -73,4 +80,5 @@ async def verify_firebase_token(creds: HTTPAuthorizationCredentials = Security(s
         decoded = auth.verify_id_token(creds.credentials)
         return decoded
     except Exception:
+        logging.getLogger("app").warning("Firebase token verification failed", exc_info=True)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid authentication credentials")

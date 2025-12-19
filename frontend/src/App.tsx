@@ -2,7 +2,9 @@ import { Navigate, Route, Routes } from "react-router-dom";
 
 import { DashboardLayout } from "./components/layout/dashboard-layout";
 import { ProtectedRoute } from "./features/auth/protected-route";
+import { HomePage } from "./features/auth/home-page";
 import { LoginPage } from "./features/auth/login-page";
+import { OnboardingPage } from "./features/auth/onboarding-page";
 import { KanbanBoard } from "./features/kanban/board";
 import { MenuManager } from "./features/menu/menu-manager";
 import { MenuImportWizard } from "./features/menu/menu-import";
@@ -14,7 +16,9 @@ import { ReviewsPage } from "./features/reviews/reviews-page";
 const App = () => {
   return (
     <Routes>
+      <Route path="/" element={<HomePage />} />
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/onboarding" element={<OnboardingPage />} />
       <Route
         path="/dashboard"
         element={

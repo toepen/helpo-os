@@ -1,6 +1,7 @@
 from typing import Literal
 
 from pydantic import BaseModel, Field
+from app.domain.models import BusinessType
 
 # The allowed statuses in our Kanban board
 OrderStatus = Literal["NEW", "COOKING", "READY", "DELIVERED", "CANCELLED"]
@@ -31,3 +32,17 @@ class MenuItemUpdate(BaseModel):
     dietary_tags: list[str] | None = None
     chef_notes: str | None = None
     is_alcohol: bool | None = None
+
+
+class TenantRegistration(BaseModel):
+    name: str = Field(..., min_length=3)
+    business_type: BusinessType = BusinessType.GASTRONOMY
+    slug: str = Field(..., min_length=3, pattern="^[a-z0-9-]+$")
+    address: str | None = None
+
+
+class UserRegistrationResponse(BaseModel):
+    uid: str
+    email: str
+    tenant_id: str
+    role: str

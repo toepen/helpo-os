@@ -16,7 +16,15 @@ class Base(AsyncAttrs, DeclarativeBase):
 class TenantMixin:
     """Ensures every table has a tenant_id and indexes it."""
 
-    tenant_id: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    tenant_id: Mapped[str] = mapped_column(String(50), ForeignKey("tenants.id"), nullable=False, index=True)
+
+
+class BusinessType(str, PyEnum):
+    GASTRONOMY = "GASTRONOMY"
+    RETAIL = "RETAIL"
+    SERVICES = "SERVICES"
+    CRAFTSMANSHIP = "CRAFTSMANSHIP"
+    DRIVING_SCHOOL = "DRIVING_SCHOOL"
 
 
 class Tenant(Base):
@@ -35,6 +43,14 @@ class Tenant(Base):
     delivery_radius_km: Mapped[float] = mapped_column(Float, default=5.0)  # Default 5km radius
     menu_image_url: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     tax_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    business_type: Mapped[BusinessType] = mapped_column(
+        PgEnum(BusinessType, name="business_type_enum", create_type=False),
+        default=BusinessType.GASTRONOMY,
+        nullable=False,
+    )
+    street: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    zip_code: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    city: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     users: Mapped[List["User"]] = relationship(back_populates="tenant")
     customers: Mapped[List["Customer"]] = relationship(back_populates="tenant")
 

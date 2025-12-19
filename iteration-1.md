@@ -42,6 +42,10 @@
   - Reviews/Opt-outs dashboard shows metrics (avg rating, counts, refunds, disputes) and opt-out entries.
   - Broadcast worker uses tenant_id as phone_id fallback; likely wrong WA phone; opt-outs fetched via Redis KEYS (O(N)).
   - Broadcast send endpoint added; worker now uses tenant whatsapp_phone_id; opt-outs cached with expiry surfaced in UI (still Redis/KEYS).
+- Onboarding:
+  - Added business_type enum + address fields for tenants (migration) and Pydantic schemas.
+  - New `/api/onboarding/register` endpoint provisions tenant + owner user (sets Firebase custom claim).
+  - Frontend onboarding page + auth flow redirects Firebase-authenticated but unprovisioned users to complete setup; useAuth now exposes isLoading/needsOnboarding.
 - Schema:
   - Added price snapshot on order_items, review uniqueness, payment_status, webhook_events table for idempotency.
   - Payment status enum migration added; refund/dispute fields added.

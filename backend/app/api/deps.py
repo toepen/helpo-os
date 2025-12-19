@@ -15,16 +15,13 @@ async def get_current_user(
     if not uid:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
     email = token_data.get("email")
-    tenant_claim = token_data.get("tenant_id") or token_data.get("tenant")
-    if not tenant_claim:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing tenant claim")
-
     result = await db.execute(select(User).where(User.id == uid))
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
 
-    if user.tenant_id != tenant_claim:
+    tenant_claim = token_data.get("tenant_id") or token_data.get("tenant")
+    if tenant_claim and user.tenant_id != tenant_claim:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Tenant mismatch")
 
     return user

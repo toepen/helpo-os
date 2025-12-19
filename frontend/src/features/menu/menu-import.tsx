@@ -22,7 +22,11 @@ export const MenuImportWizard = () => {
     mutationFn: async (f: File) => {
       const formData = new FormData();
       formData.append("file", f);
-      return (await api.post("/api/onboarding/parse-menu-image", formData)).data as { items: DraftItem[] };
+      return (
+        await api.post("/api/onboarding/parse-menu-image", formData, {
+          timeout: 60000,
+        })
+      ).data as { items: DraftItem[] };
     },
     onSuccess: (data) => {
       setDraftItems(data.items);

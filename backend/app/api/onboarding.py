@@ -2,17 +2,35 @@ import base64
 from io import BytesIO
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, Depends, File, UploadFile, HTTPException, status
 from langchain_core.messages import HumanMessage
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel
 
 from app.api.deps import get_current_tenant_id
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import get_db
+from app.core.security import verify_firebase_token
+from app.domain.models import Tenant, TenantSettings, User, UserRole, BusinessType
+from app.domain.schemas import TenantRegistration, UserRegistrationResponse
+
+try:
+    from firebase_admin import auth as fb_auth  # type: ignore
+except Exception:  # pragma: no cover - optional
+    fb_auth = None
 
 try:
     from pdf2image import convert_from_bytes
 except ImportError:
     convert_from_bytes = None
+
+try:
+    import pillow_heif  # type: ignore
+    from PIL import Image  # type: ignore
+except Exception:  # pragma: no cover
+    pillow_heif = None
+    Image = None
 
 router = APIRouter()
 
@@ -34,6 +52,23 @@ def _encode_upload_to_base64_list(file: UploadFile) -> List[str]:
     """
     content = file.file.read()
     file.file.seek(0)
+    content_type = (file.content_type or "").lower()
+    filename = (file.filename or "").lower()
+    if content_type in {"image/heic", "image/heif"} or filename.endswith(".heic") or filename.endswith(".heif"):
+        if not pillow_heif or not Image:
+            raise HTTPException(
+                status_code=400,
+                detail="HEIC wird nicht unterstützt. Bitte als JPG/PNG hochladen oder pillow-heif installieren.",
+            )
+        try:
+            heif_file = pillow_heif.read_heif(content)
+            image = Image.frombytes(heif_file.mode, heif_file.size, heif_file.data, "raw")
+            buf = BytesIO()
+            image.save(buf, format="JPEG")
+            return [base64.b64encode(buf.getvalue()).decode("utf-8")]
+        except Exception as exc:  # pragma: no cover
+            raise HTTPException(status_code=400, detail=f"HEIC-Konvertierung fehlgeschlagen: {exc}") from exc
+
     if file.content_type == "application/pdf":
         if convert_from_bytes is None:
             raise RuntimeError("pdf2image is required for PDF parsing")
@@ -82,3 +117,72 @@ async def parse_menu_image(file: UploadFile = File(...), tenant_id: str = Depend
     structured_llm = llm.with_structured_output(ExtractionResponse)
     result = await structured_llm.ainvoke([msg])
     return result
+
+
+@router.post("/register", response_model=UserRegistrationResponse)
+async def register_tenant(
+    payload: TenantRegistration,
+    token_data=Depends(verify_firebase_token),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Onboards a new Tenant and the first Admin User.
+    """
+    uid = token_data.get("uid")
+    email = token_data.get("email", "")
+    if not uid:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+
+    # Check user existence
+    if await db.get(User, uid):
+        raise HTTPException(status_code=400, detail="User already registered")
+
+    # Check tenant slug availability
+    if await db.get(Tenant, payload.slug):
+        raise HTTPException(status_code=400, detail="Store ID already taken")
+
+    new_tenant = Tenant(
+        id=payload.slug,
+        name=payload.name,
+        whatsapp_phone_id=f"pending_{payload.slug}",
+        is_active=True,
+        business_type=payload.business_type,
+    )
+    # best-effort address storage
+    if payload.address:
+        new_tenant.street = payload.address
+
+    db.add(new_tenant)
+
+    # Seed tenant settings with persona defaults per business type
+    persona = "Sei höflich und effizient."
+    if payload.business_type == BusinessType.CRAFTSMANSHIP:
+        persona = "Du bist ein erfahrener Handwerker-Assistent. Frage nach Fotos vom Schaden."
+    elif payload.business_type == BusinessType.DRIVING_SCHOOL:
+        persona = "Du bist eine freundliche Fahrschul-Sekretärin. Hilf bei Terminen."
+
+    db.add(
+        TenantSettings(
+            tenant_id=payload.slug,
+            ai_persona_instructions=persona,
+        )
+    )
+
+    db.add(
+        User(
+            id=uid,
+            email=email,
+            tenant_id=payload.slug,
+            role=UserRole.OWNER.value,
+        )
+    )
+
+    await db.commit()
+    # Set custom claims so subsequent API calls include tenant_id
+    if fb_auth is not None:
+        try:
+            fb_auth.set_custom_user_claims(uid, {"tenant_id": payload.slug})
+        except Exception:
+            # ignore claim failures; frontend will still proceed but require refresh
+            pass
+    return UserRegistrationResponse(uid=uid, email=email, tenant_id=payload.slug, role="OWNER")

@@ -11,15 +11,20 @@ import {
   ConfirmationResult,
 } from "firebase/auth";
 import { ensureFirebaseAuth } from "@/lib/firebase";
+import { api } from "@/lib/api";
 
 type User = {
   email: string;
   uid: string;
   tenantId?: string;
+  role?: string;
 };
 
 type AuthContextValue = {
   user: User | null;
+  isLoading: boolean;
+  needsOnboarding: boolean;
+  refreshUser: () => Promise<void>;
   loginWithGoogle: () => Promise<void>;
   loginWithEmailPassword: (email: string, password: string) => Promise<void>;
   startPhoneLogin: (phoneNumber: string) => Promise<void>;
@@ -32,31 +37,9 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  const [needsOnboarding, setNeedsOnboarding] = useState(false);
   const [confirmation, setConfirmation] = useState<ConfirmationResult | null>(null);
-
-  useEffect(() => {
-    const auth = ensureFirebaseAuth();
-    if (!auth) {
-      console.warn("[Auth] Firebase client not configured. Set VITE_FIREBASE_* env vars.");
-      setAuthReady(true);
-      return;
-    }
-    const unsub = onAuthStateChanged(auth, (fbUser: FirebaseUser | null) => {
-      if (!fbUser) {
-        setUser(null);
-        localStorage.removeItem("auth_user");
-        setAuthReady(true);
-        return;
-      }
-      const tenantId = (fbUser as any).tenantId || (fbUser as any).tenant_id || undefined;
-      const u = { email: fbUser.email || "", uid: fbUser.uid, tenantId };
-      setUser(u);
-      localStorage.setItem("auth_user", JSON.stringify(u));
-      setAuthReady(true);
-    });
-    return () => unsub();
-  }, []);
 
   useEffect(() => {
     const stored = localStorage.getItem("auth_user");
@@ -64,6 +47,53 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       setUser(JSON.parse(stored));
     }
   }, []);
+
+  const loadBackendUser = async (fbUser: FirebaseUser | null) => {
+    if (!fbUser) {
+      setUser(null);
+      setNeedsOnboarding(false);
+      setIsLoading(false);
+      localStorage.removeItem("auth_user");
+      return;
+    }
+    try {
+      // Try to resolve tenant mapping from backend
+      const resp = await api.get("/api/auth/me");
+      const data = resp.data;
+      const enriched: User = { email: fbUser.email || "", uid: fbUser.uid, tenantId: data.tenant_id, role: data.role };
+      setUser(enriched);
+      setNeedsOnboarding(false);
+      localStorage.setItem("auth_user", JSON.stringify(enriched));
+    } catch (err: any) {
+      // If user is authenticated in Firebase but not provisioned in DB, mark onboarding
+      setNeedsOnboarding(true);
+      const fallback: User = { email: fbUser.email || "", uid: fbUser.uid };
+      setUser(fallback);
+      localStorage.setItem("auth_user", JSON.stringify(fallback));
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    const auth = ensureFirebaseAuth();
+    if (!auth) {
+      console.warn("[Auth] Firebase client not configured. Set VITE_FIREBASE_* env vars.");
+      setIsLoading(false);
+      return;
+    }
+    const unsub = onAuthStateChanged(auth, (fbUser: FirebaseUser | null) => {
+      setIsLoading(true);
+      loadBackendUser(fbUser);
+    });
+    return () => unsub();
+  }, []);
+
+  const refreshUser = async () => {
+    const auth = ensureFirebaseAuth();
+    await auth?.currentUser?.getIdToken(true);
+    await loadBackendUser(auth?.currentUser || null);
+  };
 
   const loginWithGoogle = async () => {
     const auth = ensureFirebaseAuth();
@@ -116,7 +146,10 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   return (
     <AuthContext.Provider
       value={{
-        user: authReady ? user : null,
+        user,
+        isLoading,
+        needsOnboarding,
+        refreshUser,
         loginWithGoogle,
         loginWithEmailPassword,
         startPhoneLogin,

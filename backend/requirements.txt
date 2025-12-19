@@ -11,6 +11,8 @@ langchain-openai
 langgraph
 httpx
 python-multipart
+pillow
+pillow-heif
 firebase-admin
 geopy
 googlemaps
