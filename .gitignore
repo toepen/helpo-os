@@ -1,29 +1,103 @@
-# IIntelliJ
-.idea
+# IntelliJ
+.idea/
+*.iml
+*.ipr
+*.iws
 
 # Node / frontend
-frontend/node_modules
-frontend/dist
-frontend/.vite
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
 frontend/.env
+node_modules/
+dist/
+.vite/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
 
 # Python / backend
-backend/.venv
-backend/__pycache__
+backend/.venv/
+backend/__pycache__/
 backend/.env
-backend/.pytest_cache
-backend/.mypy_cache
+backend/.pytest_cache/
+backend/.mypy_cache/
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+.env
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+pip-wheel-metadata/
 
 # macOS / system
 .DS_Store
+.AppleDouble
+.LSOverride
+Icon?
+.Spotlight-V100
+.Trashes
+._*
 
 # VSCode / editor
-.vscode
+.vscode/
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
 
 # Alembic cache
-backend/migrations/versions/__pycache__
+backend/migrations/versions/__pycache__/
 
-# Env files (keep examples)
+# Env files
 .env
-.env.local
+.env.*
 service-account.json
+!.env.example
+!**/.env.example
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# Linux
+*~
+.fuse_hidden*
+.directory
+.Trash-*
+
+# Coverage / build artifacts
+.coverage
+.coverage.*
+coverage/
+htmlcov/
+*.cover
+*.py,cover
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
