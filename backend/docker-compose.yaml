@@ -1,0 +1,33 @@
+services:
+  db:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: gastro-admin
+      POSTGRES_PASSWORD: gastroAdmin
+      POSTGRES_DB: helpo-gastro
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7.2-alpine
+    ports:
+      - "6379:6379"
+
+  alembic:
+    image: python:3.11-slim
+    working_dir: /app
+    volumes:
+      - .:/app
+    command: >
+      bash -c "pip install --no-cache-dir alembic asyncpg sqlalchemy pydantic pydantic-settings google-auth && PYTHONPATH=/app alembic upgrade head"
+    environment:
+      DATABASE_URL: postgresql+asyncpg://user:password@db:5432/gastro
+    depends_on:
+      - db
+    profiles: ["migrate"]
+    restart: "no"
+
+volumes:
+  postgres_data:
