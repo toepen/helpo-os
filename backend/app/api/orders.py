@@ -1,4 +1,3 @@
-import httpx
 import pytz
 import re
 from datetime import datetime, timedelta
@@ -14,19 +13,14 @@ from app.core.config import settings
 from app.api.deps import get_current_tenant_id
 from app.core.database import get_db
 from app.core.invoice import generate_pdf_invoice
+from app.core.notifications import notify_order_event
+from app.core.notifications import notify_customer_message
 from app.domain.models import Order, Review, TenantSettings, ConversationMessage
 from app.domain.schemas import OrderStatusUpdate
 from app.worker.reviews import schedule_review_request
 
 router = APIRouter()
 
-# German Customer Notifications
-STATUS_MESSAGES = {
-    "COOKING": "👨‍🍳 Dein Essen wird jetzt zubereitet! Es ist bald soweit.",
-    "READY": "🥡 Dein Essen ist fertig zur Abholung! Wir warten auf dich.",
-    "DELIVERED": "🚲 Dein Essen ist auf dem Weg zu dir! Bis gleich.",
-    "CANCELLED": "❌ Deine Bestellung musste leider storniert werden. Bitte rufe uns an.",
-}
 
 
 @router.get("/", status_code=status.HTTP_200_OK)
@@ -49,6 +43,7 @@ async def list_orders(
             "customer_phone_id": o.customer_phone_id,
             "requested_pickup_time": o.requested_pickup_time.isoformat() if o.requested_pickup_time else None,
             "delivery_address_json": o.delivery_address_json,
+            "invoice_url": o.invoice_url,
             "items": [
                 {
                     "name": item.item_name,
@@ -156,17 +151,14 @@ async def update_order_status(
     # 3. Trigger Notification (Background Task)
     # Only send if status actually changed
     if previous_status != update_data.status:
-        message_text = STATUS_MESSAGES.get(update_data.status)
-
-        if update_data.status == "COOKING" and update_data.estimated_time_minutes:
-            message_text += f" (ca. {update_data.estimated_time_minutes} Min.)"
-
-        if message_text and order.customer_phone_id:
+        if order.customer_phone_id:
             background_tasks.add_task(
                 send_whatsapp_notification,
+                tenant_id=tenant_id_dep,
                 to=order.customer_phone_id,
-                text=message_text,
-                phone_id=settings.WHATSAPP_PHONE_ID,
+                text=update_data.status,
+                estimated_minutes=update_data.estimated_time_minutes,
+                order_id=order.id,
             )
 
     # 4. Invoice generation on delivery
@@ -179,7 +171,9 @@ async def update_order_status(
     return {"id": order.id, "status": order.status, "notified": True}
 
 
-async def send_whatsapp_notification(to: str, text: str, phone_id: str):
+async def send_whatsapp_notification(
+    tenant_id: str, to: str, text: str, order_id: str, estimated_minutes: int | None = None
+):
     """
     Sends a free-form text message.
     NOTE: This works only within the 24h Service Window.
@@ -189,26 +183,16 @@ async def send_whatsapp_notification(to: str, text: str, phone_id: str):
         print(f"Skipping notification: No valid phone number for {text}")
         return
 
-    url = f"https://graph.facebook.com/v17.0/{phone_id}/messages"
-    headers = {
-        "Authorization": f"Bearer {settings.WHATSAPP_API_TOKEN}",
-        "Content-Type": "application/json",
-    }
-
-    payload = {
-        "messaging_product": "whatsapp",
-        "to": to,
-        "type": "text",
-        "text": {"body": text},
-    }
-
-    async with httpx.AsyncClient() as client:
-        try:
-            resp = await client.post(url, json=payload, headers=headers)
-            resp.raise_for_status()
-        except Exception as exc:
-            # Log failure but don't crash the admin dashboard
-            print(f"Failed to send WhatsApp notification: {exc}")
+    try:
+        await notify_order_event(
+            tenant_id=tenant_id,
+            phone=to,
+            order_id=order_id,
+            status=text,
+            estimated_minutes=estimated_minutes,
+        )
+    except Exception as exc:
+        print(f"Failed to send notification: {exc}")
 
 
 async def generate_and_store_invoice(db: AsyncSession, order_id: str):

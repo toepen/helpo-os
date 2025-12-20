@@ -5,6 +5,7 @@ import redis.asyncio as redis
 from langchain_core.messages import AIMessage, HumanMessage, BaseMessage
 
 from app.core.config import settings
+from datetime import datetime
 
 # Initialize Pool
 redis_pool = redis.ConnectionPool(
@@ -43,7 +44,7 @@ async def append_history(
     msgs = []
     for m in messages:
         role = "human" if isinstance(m, HumanMessage) else "ai"
-        msgs.append(json.dumps({"role": role, "content": m.content}))
+        msgs.append(json.dumps({"role": role, "content": m.content, "ts": datetime.utcnow().isoformat()}))
     if not msgs:
         return
     client = redis.Redis(connection_pool=redis_pool)
@@ -52,23 +53,80 @@ async def append_history(
     await client.close()
 
 
-async def get_history_messages(tenant_id: str, phone: str, limit: int = 50) -> List[BaseMessage]:
+async def get_history_messages(tenant_id: str, phone: str, limit: int = 50):
     client = redis.Redis(connection_pool=redis_pool)
     vals = await client.lrange(f"history:{tenant_id}:{phone}", -limit, -1)
     await client.close()
-    messages: List[BaseMessage] = []
+    messages = []
     for raw in vals or []:
         try:
             obj = json.loads(raw)
             role = obj.get("role")
             content = obj.get("content", "")
+            ts = obj.get("ts")
             if role == "human":
-                messages.append(HumanMessage(content=content))
+                messages.append({"role": "human", "content": content, "ts": ts})
             else:
-                messages.append(AIMessage(content=content))
+                messages.append({"role": "ai", "content": content, "ts": ts})
         except Exception:
             continue
     return messages
+
+
+async def clear_history(tenant_id: str, phone: str):
+    client = redis.Redis(connection_pool=redis_pool)
+    await client.delete(f"history:{tenant_id}:{phone}")
+    await client.close()
+
+
+async def set_state(tenant_id: str, phone: str, state: dict, ttl_seconds: int = 60 * 60 * 24 * 7):
+    if not state:
+        return
+    client = redis.Redis(connection_pool=redis_pool)
+    await client.setex(f"state:{tenant_id}:{phone}", ttl_seconds, json.dumps(state))
+    await client.close()
+
+
+async def get_state(tenant_id: str, phone: str):
+    client = redis.Redis(connection_pool=redis_pool)
+    raw = await client.get(f"state:{tenant_id}:{phone}")
+    await client.close()
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except Exception:
+        return None
+
+
+async def clear_state(tenant_id: str, phone: str):
+    client = redis.Redis(connection_pool=redis_pool)
+    await client.delete(f"state:{tenant_id}:{phone}")
+    await client.close()
+
+
+async def set_shop_draft(token: str, payload: dict, ttl_seconds: int = 60 * 60):
+    client = redis.Redis(connection_pool=redis_pool)
+    await client.setex(f"shop:draft:{token}", ttl_seconds, json.dumps(payload))
+    await client.close()
+
+
+async def get_shop_draft(token: str):
+    client = redis.Redis(connection_pool=redis_pool)
+    raw = await client.get(f"shop:draft:{token}")
+    await client.close()
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except Exception:
+        return None
+
+
+async def delete_shop_draft(token: str):
+    client = redis.Redis(connection_pool=redis_pool)
+    await client.delete(f"shop:draft:{token}")
+    await client.close()
 
 
 async def set_optout(tenant_id: str, phone: str, ttl_seconds: int = 60 * 60 * 24 * 30):

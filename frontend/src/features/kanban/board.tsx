@@ -11,23 +11,31 @@ const COLUMNS = {
   NEW: { id: "NEW", title: "🔔 Neu", color: "bg-red-50" },
   COOKING: { id: "COOKING", title: "🔥 In Zubereitung", color: "bg-orange-50" },
   READY: { id: "READY", title: "✅ Bereit / Fahrer", color: "bg-green-50" },
-  DONE: { id: "DONE", title: "🏁 Abgeschlossen", color: "bg-slate-50" },
   ON_HOLD: { id: "ON_HOLD", title: "⏸️ On Hold", color: "bg-yellow-50" },
 } as const;
 
 type ColumnKey = keyof typeof COLUMNS;
+type AllColumnKey = ColumnKey | "DONE";
+
+const STATUS_FLOW: Record<string, AllColumnKey | null> = {
+  NEW: "COOKING",
+  COOKING: "READY",
+  READY: "DONE",
+  DONE: null,
+  ON_HOLD: "COOKING",
+};
 
 type Order = OrderCardData;
 
 // Basic state mover used for optimistic UI
 const moveOrder = (
-  state: Record<ColumnKey, Order[]>,
-  from: ColumnKey,
-  to: ColumnKey,
+  state: Record<AllColumnKey, Order[]>,
+  from: AllColumnKey,
+  to: AllColumnKey,
   sourceIdx: number,
   destIdx: number,
 ) => {
-  const newState: Record<ColumnKey, Order[]> = {
+  const newState: Record<AllColumnKey, Order[]> = {
     NEW: [...state.NEW],
     COOKING: [...state.COOKING],
     READY: [...state.READY],
@@ -40,7 +48,7 @@ const moveOrder = (
 };
 
 export const KanbanBoard = () => {
-  const [orders, setOrders] = useState<Record<ColumnKey, Order[]>>({
+  const [orders, setOrders] = useState<Record<AllColumnKey, Order[]>>({
     NEW: [],
     COOKING: [],
     READY: [],
@@ -56,13 +64,14 @@ export const KanbanBoard = () => {
       try {
         const res = await api.get("/api/orders");
         const data = (res.data as any[]) || [];
-        const mapped: Record<ColumnKey, Order[]> = { NEW: [], COOKING: [], READY: [], DONE: [], ON_HOLD: [] };
+        const mapped: Record<AllColumnKey, Order[]> = { NEW: [], COOKING: [], READY: [], DONE: [], ON_HOLD: [] };
         data.forEach((o: any) => {
-          const status = (o.status as ColumnKey) || "NEW";
+          const status = (o.status as AllColumnKey) || "NEW";
           const target = mapped[status] ? status : "NEW";
           mapped[target].push({
             id: o.id,
             customerHash: o.customer_name || o.id,
+            customerName: o.customer_name || undefined,
             phone: o.customer_phone_id,
             address:
               o.order_type === "DELIVERY"
@@ -94,12 +103,12 @@ export const KanbanBoard = () => {
     if (!destination) return;
     if (source.droppableId === destination.droppableId && source.index === destination.index) return;
 
-    const startCol = source.droppableId as ColumnKey;
-    const endCol = destination.droppableId as ColumnKey;
+    const startCol = source.droppableId as AllColumnKey;
+    const endCol = destination.droppableId as AllColumnKey;
 
     // Block drag if payment not settled and move is into production columns
     const dragged = orders[startCol][source.index];
-    const blockedTargets: ColumnKey[] = ["COOKING", "READY", "DONE", "ON_HOLD"];
+    const blockedTargets: AllColumnKey[] = ["COOKING", "READY", "DONE", "ON_HOLD"];
     const requiresPayment =
       dragged.payment_status &&
       !["PAID"].includes(dragged.payment_status) &&
@@ -119,6 +128,34 @@ export const KanbanBoard = () => {
     } catch (err) {
       console.error("Failed to sync status", err);
       // Optionally revert state here
+      setOrders(prev);
+    }
+  };
+
+  const advanceOrder = async (order: Order, current: AllColumnKey) => {
+    const next = STATUS_FLOW[current];
+    if (!next) return;
+    const blockedTargets: AllColumnKey[] = ["COOKING", "READY", "DONE", "ON_HOLD"];
+    const requiresPayment =
+      order.payment_status &&
+      !["PAID"].includes(order.payment_status) &&
+      ["REFUNDED", "REFUNDED_PARTIAL", "DISPUTED", "ON_HOLD", "FAILED", "UNPAID", "PENDING"].includes(
+        order.payment_status,
+      );
+    if (requiresPayment && blockedTargets.includes(next)) {
+      return;
+    }
+
+    const prev = orders;
+    const sourceIdx = orders[current].findIndex((o) => o.id === order.id);
+    if (sourceIdx === -1) return;
+    const optimistic = moveOrder(orders, current, next, sourceIdx, 0);
+    setOrders(optimistic);
+
+    try {
+      await api.patch(`/api/orders/${order.id}/status`, { status: next });
+    } catch (err) {
+      console.error("Failed to advance status", err);
       setOrders(prev);
     }
   };
@@ -183,51 +220,55 @@ export const KanbanBoard = () => {
       </header>
 
       <DragDropContext onDragEnd={onDragEnd}>
-        <div className="flex-1 overflow-x-auto p-4 flex gap-4">
-          {Object.entries(COLUMNS).map(([colId, colDef]) => (
-            <div
-              key={colId}
-              className={`flex-shrink-0 w-80 md:w-96 rounded-xl flex flex-col max-h-full ${colDef.color} shadow-inner`}
-            >
-              <div className="p-4 pb-2">
-                <h2 className="text-lg font-black uppercase text-slate-700 flex justify-between">
-                  {colDef.title}
-                  <span className="bg-white px-2 rounded text-sm border">{orders[colId as ColumnKey]?.length || 0}</span>
-                </h2>
-              </div>
+        <div className="flex-1 overflow-y-auto p-4">
+          <div className="grid gap-4 grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+            {Object.entries(COLUMNS).map(([colId, colDef]) => (
+              <div
+                key={colId}
+                className={`rounded-xl flex flex-col max-h-full ${colDef.color} shadow-inner`}
+              >
+                <div className="p-4 pb-2">
+                  <h2 className="text-lg font-black uppercase text-slate-700 flex justify-between">
+                    {colDef.title}
+                    <span className="bg-white px-2 rounded text-sm border">{orders[colId as ColumnKey]?.length || 0}</span>
+                  </h2>
+                </div>
 
-              <Droppable droppableId={colId}>
-                {(provided, snapshot) => (
-                  <div
-                    {...provided.droppableProps}
-                    ref={provided.innerRef}
-                    className={`flex-1 p-3 overflow-y-auto min-h-[150px] transition-colors ${
-                      snapshot.isDraggingOver ? "bg-black/5" : ""
-                    }`}
-                  >
-                    {orders[colId as ColumnKey]?.map((order, index) => (
-                      <OrderCard
-                        key={order.id}
-                        index={index}
-                        {...order}
-                        onPickupTimeSave={
-                          order.order_type === "PICKUP"
-                            ? (time) => handlePickupTimeSave(order, time)
-                            : undefined
-                        }
-                        onToggleHistory={() => toggleHistory(order)}
-                        historyOpen={openHistoryId === order.id}
-                        historyItems={history[order.id]}
-                        historyLoading={historyLoading[order.id]}
-                      />
-                    ))}
-                    {provided.placeholder}
-                  </div>
-                )}
+                <Droppable droppableId={colId}>
+                  {(provided, snapshot) => (
+                    <div
+                      {...provided.droppableProps}
+                      ref={provided.innerRef}
+                      className={`flex-1 p-3 overflow-y-auto min-h-[150px] transition-colors ${
+                        snapshot.isDraggingOver ? "bg-black/5" : ""
+                      }`}
+                    >
+                      {orders[colId as ColumnKey]?.map((order, index) => (
+                        <OrderCard
+                          key={order.id}
+                          index={index}
+                          {...order}
+                          status={order.status}
+                          onAdvance={() => advanceOrder(order, colId as ColumnKey)}
+                          onPickupTimeSave={
+                            order.order_type === "PICKUP"
+                              ? (time) => handlePickupTimeSave(order, time)
+                              : undefined
+                          }
+                          onToggleHistory={() => toggleHistory(order)}
+                          historyOpen={openHistoryId === order.id}
+                          historyItems={history[order.id]}
+                          historyLoading={historyLoading[order.id]}
+                        />
+                      ))}
+                      {provided.placeholder}
+                    </div>
+                  )}
               </Droppable>
             </div>
           ))}
         </div>
+      </div>
       </DragDropContext>
     </div>
   );

@@ -94,3 +94,68 @@ async def _aggregate_metrics(db: AsyncSession, tenant_id: str):
         "refunds": int(refunds.scalar() or 0),
         "disputes": int(disputes.scalar() or 0),
     }
+
+
+@router.get("/tax")
+async def tax_report(
+    tenant_id: str = Depends(get_current_tenant_id),
+    db: AsyncSession = Depends(get_db),
+    date_from: str | None = None,
+    date_to: str | None = None,
+):
+    from sqlalchemy import Date, cast
+    from app.domain.models import TenantSettings
+
+    start = datetime.fromisoformat(date_from) if date_from else datetime.utcnow() - timedelta(days=30)
+    end = datetime.fromisoformat(date_to) if date_to else datetime.utcnow()
+
+    settings_row = await db.execute(select(TenantSettings).where(TenantSettings.tenant_id == tenant_id))
+    tenant_settings = settings_row.scalar_one_or_none()
+    vat_rate = float(getattr(tenant_settings, "vat_rate_percent", 19.0) or 19.0)
+    vat_divisor = 1 + (vat_rate / 100.0)
+
+    status_filter = ["DONE", "DELIVERED"]
+
+    total_res = await db.execute(
+        select(func.sum(Order.total_cents))
+        .where(
+            Order.tenant_id == tenant_id,
+            Order.status.in_(status_filter),
+            Order.created_at >= start,
+            Order.created_at <= end,
+        )
+    )
+    gross_cents = int(total_res.scalar() or 0)
+    net_cents = int(round(gross_cents / vat_divisor)) if gross_cents else 0
+    vat_cents = gross_cents - net_cents
+
+    daily_res = await db.execute(
+        select(cast(Order.created_at, Date).label("day"), func.sum(Order.total_cents).label("total"))
+        .where(
+            Order.tenant_id == tenant_id,
+            Order.status.in_(status_filter),
+            Order.created_at >= start,
+            Order.created_at <= end,
+        )
+        .group_by(cast(Order.created_at, Date))
+        .order_by(cast(Order.created_at, Date).desc())
+    )
+    daily = [
+        {
+            "date": row.day.isoformat(),
+            "gross_cents": int(row.total or 0),
+        }
+        for row in daily_res.all()
+    ]
+    for row in daily:
+        gross = row["gross_cents"]
+        net = int(round(gross / vat_divisor)) if gross else 0
+        row["net_cents"] = net
+        row["vat_cents"] = gross - net
+
+    return {
+        "range": {"from": start.date().isoformat(), "to": end.date().isoformat()},
+        "vat_rate_percent": vat_rate,
+        "summary": {"gross_cents": gross_cents, "net_cents": net_cents, "vat_cents": vat_cents},
+        "daily": daily,
+    }

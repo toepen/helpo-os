@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -13,6 +13,13 @@ type SettingsForm = {
   payment_methods: string;
   address_imprint: string;
   ai_persona_instructions: string;
+  locale?: string;
+  whatsapp_business_number?: string | null;
+  minimum_order_cents?: number;
+  delivery_fee_cents?: number;
+  minimum_order_eur?: string;
+  delivery_fee_eur?: string;
+  vat_rate_percent?: number;
   payment_config: {
     cash_enabled: boolean;
     card_at_door_enabled: boolean;
@@ -26,6 +33,7 @@ type SettingsForm = {
 export const SettingsPage = () => {
   const queryClient = useQueryClient();
   const { register, handleSubmit, reset, watch } = useForm<SettingsForm>();
+  const [statusMessage, setStatusMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const { data } = useQuery({
     queryKey: ["settings"],
@@ -35,11 +43,18 @@ export const SettingsPage = () => {
 
   const mutation = useMutation({
     mutationFn: async (values: SettingsForm) => {
+      const minimumOrder = Number.parseFloat(values.minimum_order_eur || "0");
+      const deliveryFee = Number.parseFloat(values.delivery_fee_eur || "0");
       const formData = new FormData();
       formData.append("opening_hours", values.opening_hours || "");
       formData.append("payment_methods", values.payment_methods || "");
       formData.append("address_imprint", values.address_imprint || "");
       formData.append("ai_persona_instructions", values.ai_persona_instructions || "");
+      formData.append("locale", values.locale || "de");
+      formData.append("vat_rate_percent", String(values.vat_rate_percent ?? 19));
+      formData.append("whatsapp_business_number", values.whatsapp_business_number || "");
+      formData.append("minimum_order_cents", String(Number.isFinite(minimumOrder) ? Math.round(minimumOrder * 100) : 0));
+      formData.append("delivery_fee_cents", String(Number.isFinite(deliveryFee) ? Math.round(deliveryFee * 100) : 0));
       formData.append("cash_enabled", String(values.payment_config?.cash_enabled ?? false));
       formData.append("card_at_door_enabled", String(values.payment_config?.card_at_door_enabled ?? false));
       formData.append("paypal_enabled", String(values.payment_config?.paypal_enabled ?? false));
@@ -48,18 +63,45 @@ export const SettingsPage = () => {
       formData.append("sells_alcohol", String(values.payment_config?.sells_alcohol ?? false));
       await api.patch("/api/menu/settings", formData, { headers: { "Content-Type": "multipart/form-data" } });
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["settings"] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["settings"] });
+      setStatusMessage({ type: "success", text: "Einstellungen gespeichert." });
+    },
+    onError: () => setStatusMessage({ type: "error", text: "Speichern fehlgeschlagen. Bitte erneut versuchen." }),
   });
 
   const paymentConfig = watch("payment_config");
 
   useEffect(() => {
-    if (data) reset(data);
+    if (data) {
+      reset({
+        ...data,
+        minimum_order_eur: ((data.minimum_order_cents || 0) / 100).toFixed(2),
+        delivery_fee_eur: ((data.delivery_fee_cents || 0) / 100).toFixed(2),
+      });
+    }
   }, [data, reset]);
+  useEffect(() => {
+    if (!statusMessage) return;
+    const timer = window.setTimeout(() => setStatusMessage(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [statusMessage]);
 
   return (
     <div className="p-6 max-w-4xl mx-auto space-y-6">
       <h1 className="text-3xl font-black text-slate-800">Restaurant Konfiguration</h1>
+      {statusMessage ? (
+        <div
+          className={
+            "fixed bottom-6 right-6 z-50 rounded-xl px-4 py-3 text-sm shadow-lg " +
+            (statusMessage.type === "success"
+              ? "bg-emerald-600 text-white"
+              : "bg-rose-600 text-white")
+          }
+        >
+          {statusMessage.text}
+        </div>
+      ) : null}
       <form onSubmit={handleSubmit((vals) => mutation.mutate(vals))} className="space-y-6">
         <Card>
           <CardHeader>
@@ -81,8 +123,34 @@ export const SettingsPage = () => {
               <Textarea {...register("address_imprint")} placeholder="Rechtliche Adresse für Rechnungen" />
             </div>
             <div>
+              <label className="block text-sm font-bold mb-1">WhatsApp Nummer (E.164)</label>
+              <Input {...register("whatsapp_business_number")} placeholder="z.B. 49123456789" />
+              <p className="text-xs text-slate-500 mt-1">
+                Für die Shop-Weiterleitung via wa.me (ohne +, keine Leerzeichen).
+              </p>
+            </div>
+            <div>
+              <label className="block text-sm font-bold mb-1">Mindestbestellwert (EUR)</label>
+              <Input type="number" step="0.01" {...register("minimum_order_eur")} placeholder="z.B. 15.00" />
+              <p className="text-xs text-slate-500 mt-1">Gilt nur für Lieferung.</p>
+            </div>
+            <div>
+              <label className="block text-sm font-bold mb-1">Liefergebühr (EUR)</label>
+              <Input type="number" step="0.01" {...register("delivery_fee_eur")} placeholder="z.B. 2.50" />
+            </div>
+            <div>
               <label className="block text-sm font-bold mb-1">KI Persona</label>
               <Textarea {...register("ai_persona_instructions")} placeholder="Sei höflich und effizient." />
+            </div>
+            <div>
+              <label className="block text-sm font-bold mb-1">Sprache (Locale)</label>
+              <Input {...register("locale")} placeholder="de" />
+              <p className="text-xs text-slate-500 mt-1">Z.B. de, en, tr</p>
+            </div>
+            <div>
+              <label className="block text-sm font-bold mb-1">MwSt.-Satz (%)</label>
+              <Input type="number" step="0.1" {...register("vat_rate_percent", { valueAsNumber: true })} />
+              <p className="text-xs text-slate-500 mt-1">Standard 19% (Deutschland).</p>
             </div>
           </CardContent>
         </Card>

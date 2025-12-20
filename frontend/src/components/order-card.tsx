@@ -1,5 +1,5 @@
 import { Draggable } from "@hello-pangea/dnd";
-import { Clock, MapPin, User } from "lucide-react";
+import { ArrowRightCircle, Clock, MapPin, User } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { de } from "date-fns/locale";
 
@@ -17,6 +17,7 @@ interface OrderProps {
   id: string;
   index: number;
   customerHash: string; // e.g. "User-4829"
+  customerName?: string;
   address?: string;
   items: OrderItem[];
   createdAt: string; // ISO String
@@ -26,6 +27,8 @@ interface OrderProps {
   phone?: string;
   onPickupTimeSave?: (time: string) => void;
   payment_status?: string;
+  status?: string;
+  onAdvance?: () => void;
   onToggleHistory?: () => void;
   historyOpen?: boolean;
   historyItems?: { role: string; content: string; created_at?: string }[];
@@ -43,6 +46,8 @@ export const OrderCard = ({
   order_type,
   onPickupTimeSave,
   payment_status,
+  customerName,
+  onAdvance,
   onToggleHistory,
   historyOpen,
   historyItems,
@@ -77,13 +82,30 @@ export const OrderCard = ({
           >
             <CardHeader className="p-4 pb-2 flex flex-row justify-between items-start space-y-0">
               <div className="flex flex-col">
-                <CardTitle className="text-xl font-bold">#{id.slice(-4)}</CardTitle>
+                <CardTitle className="text-lg font-bold">
+                  {customerName || "Gast"}
+                </CardTitle>
+                <span className="text-[11px] text-slate-500">#{id.slice(-6)}</span>
                 <div className="flex items-center text-slate-500 text-xs mt-1">
                   <Clock className="w-3 h-3 mr-1" />
                   {formatDistanceToNow(new Date(createdAt), { addSuffix: true, locale: de })}
                 </div>
               </div>
               <div className="flex flex-col items-end gap-1">
+                {onAdvance ? (
+                  <button
+                    type="button"
+                    className="text-slate-500 hover:text-slate-900 transition"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onAdvance();
+                    }}
+                    title="Zum nächsten Status"
+                    aria-label="Zum nächsten Status"
+                  >
+                    <ArrowRightCircle className="w-5 h-5" />
+                  </button>
+                ) : null}
                 <Badge variant="secondary" className="text-lg font-mono">
                   {(total / 100).toFixed(2).replace(".", ",")} €
                 </Badge>

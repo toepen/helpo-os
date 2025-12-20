@@ -5,6 +5,7 @@ export type OrderCardData = {
   address?: string;
   createdAt: string;
   customerHash: string;
+  customerName?: string;
   pickup_time?: string;
   order_type?: string;
   status?: string;

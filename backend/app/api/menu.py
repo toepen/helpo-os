@@ -182,7 +182,12 @@ async def get_settings(
         "payment_methods": settings_obj.payment_methods,
         "address_imprint": settings_obj.address_imprint,
         "ai_persona_instructions": settings_obj.ai_persona_instructions,
+        "locale": settings_obj.locale,
+        "whatsapp_business_number": settings_obj.whatsapp_business_number,
         "payment_config": settings_obj.payment_config or {},
+        "minimum_order_cents": settings_obj.minimum_order_cents or 0,
+        "delivery_fee_cents": settings_obj.delivery_fee_cents or 0,
+        "vat_rate_percent": settings_obj.vat_rate_percent if settings_obj.vat_rate_percent is not None else 19.0,
     }
 
 
@@ -192,12 +197,17 @@ async def update_settings(
     payment_methods: str = Form(...),
     address_imprint: str = Form(...),
     ai_persona_instructions: str = Form(...),
+    locale: str = Form("de"),
+    whatsapp_business_number: str | None = Form(None),
     cash_enabled: bool = Form(False),
     card_at_door_enabled: bool = Form(False),
     paypal_enabled: bool = Form(False),
     stripe_enabled: bool = Form(False),
     stripe_account_id: str | None = Form(None),
     sells_alcohol: bool = Form(False),
+    minimum_order_cents: int = Form(0),
+    delivery_fee_cents: int = Form(0),
+    vat_rate_percent: float = Form(19.0),
     tenant_id: str = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_db),
 ):
@@ -210,6 +220,14 @@ async def update_settings(
     settings_obj.payment_methods = payment_methods
     settings_obj.address_imprint = address_imprint
     settings_obj.ai_persona_instructions = ai_persona_instructions
+    settings_obj.locale = locale or "de"
+    settings_obj.whatsapp_business_number = whatsapp_business_number
+    settings_obj.minimum_order_cents = max(0, int(minimum_order_cents or 0))
+    settings_obj.delivery_fee_cents = max(0, int(delivery_fee_cents or 0))
+    try:
+        settings_obj.vat_rate_percent = float(vat_rate_percent)
+    except Exception:
+        settings_obj.vat_rate_percent = 19.0
     settings_obj.payment_config = {
         "cash_enabled": cash_enabled,
         "card_at_door_enabled": card_at_door_enabled,

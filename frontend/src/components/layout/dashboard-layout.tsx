@@ -7,6 +7,7 @@ import {
   Menu as MenuIcon,
   Settings,
   UtensilsCrossed,
+  Bot,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -17,6 +18,7 @@ import { useAuth } from "@/hooks/use-auth";
 const SIDEBAR_ITEMS = [
   { label: "Live Orders", href: "/dashboard/orders", icon: LayoutDashboard },
   { label: "Speisekarte", href: "/dashboard/menu", icon: UtensilsCrossed },
+  { label: "Bot Simulator", href: "/dashboard/bot", icon: Bot },
   { label: "Berichte", href: "/dashboard/reports", icon: FileText },
   { label: "Broadcasts", href: "/dashboard/broadcasts", icon: FileText },
   { label: "Feedback", href: "/dashboard/reviews", icon: FileText },
@@ -59,6 +61,7 @@ export const DashboardLayout = () => {
             {item.label}
           </NavLink>
         ))}
+
       </nav>
 
       <div className="p-4 border-t border-slate-800 bg-slate-950">

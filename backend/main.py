@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.api import auth, broadcasts, menu, onboarding, orders, webhooks, stripe_webhook, reports
+from app.api import auth, broadcasts, menu, onboarding, orders, webhooks, stripe_webhook, reports, bot_preview, shop, notifications
 from app.core.security import init_firebase_app
 from app.core.database import init_db
 from app.worker import processor
@@ -71,12 +71,17 @@ if MODE == "API":
     app.include_router(onboarding.router, prefix="/api/onboarding", tags=["Onboarding"])
     app.include_router(broadcasts.router, prefix="/api/broadcasts", tags=["Broadcasts"])
     app.include_router(reports.router, prefix="/api/reports", tags=["Reports"])
+    app.include_router(bot_preview.router, prefix="/api/bot", tags=["Bot Preview"])
+    app.include_router(shop.router, prefix="/api", tags=["Shop"])
+    app.include_router(notifications.router, prefix="/api", tags=["Notifications"])
 elif MODE == "WORKER":
     app.include_router(processor.router, prefix="/worker", tags=["Worker"])
 else:
     # Local Dev: Include both
     app.include_router(webhooks.router)
     app.include_router(processor.router)
+    app.include_router(shop.router, prefix="/api", tags=["Shop"])
+    app.include_router(notifications.router, prefix="/api", tags=["Notifications"])
 
 
 @app.get("/health")

@@ -161,6 +161,7 @@ class TenantSettings(Base, TenantMixin):
     payment_methods: Mapped[str] = mapped_column(String, default="Barzahlung, PayPal")
     address_imprint: Mapped[str] = mapped_column(String, default="Musterstr. 1, Berlin")
     ai_persona_instructions: Mapped[str] = mapped_column(String, default="Sei höflich und effizient.")
+    locale: Mapped[str] = mapped_column(String, default="de")
     payment_config: Mapped[dict] = mapped_column(
         JSONB,
         default={
@@ -172,6 +173,27 @@ class TenantSettings(Base, TenantMixin):
             "sells_alcohol": False,
         },
     )
+    whatsapp_business_number: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    minimum_order_cents: Mapped[int] = mapped_column(Integer, default=0)
+    delivery_fee_cents: Mapped[int] = mapped_column(Integer, default=0)
+    vat_rate_percent: Mapped[float] = mapped_column(Float, default=19.0)
+
+
+class WhatsappTemplate(Base, TenantMixin):
+    __tablename__ = "whatsapp_templates"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String, index=True)
+    locale: Mapped[str] = mapped_column(String, default="de", index=True)
+    event_type: Mapped[str] = mapped_column(String, index=True)
+    header_text: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    body_text: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    footer_text: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    header_vars: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    body_vars: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    footer_vars: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
 
 
 class MenuModifier(Base, TenantMixin):
@@ -218,6 +240,8 @@ class Customer(Base, TenantMixin):
     last_order_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     first_name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     total_orders: Mapped[int] = mapped_column(Integer, default=0)
+    preferred_locale: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    last_order_summary: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
 
     orders: Mapped[List["Order"]] = relationship("Order", back_populates="customer")
     tenant: Mapped["Tenant"] = relationship(back_populates="customers")

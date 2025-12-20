@@ -1,19 +1,29 @@
 import json
+from datetime import datetime
 
 import redis.asyncio as redis
 from fastapi import APIRouter, Body, Depends, Request
 from sqlalchemy import select
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
 from app.agent.graph import agent_app
-from app.agent.tools import get_tenant_config
+from app.agent.tools import get_tenant_config, hash_phone, set_customer_locale, set_customer_last_order_summary
 from app.core.database import AsyncSession, get_db
 from app.core.history import append_history_db, get_history_db
 from app.core.geo import resolve_delivery_target
-from app.core.redis import redis_pool, get_history_messages, append_history
+from app.core.redis import (
+    redis_pool,
+    get_history_messages,
+    append_history,
+    get_shop_draft,
+    delete_shop_draft,
+    get_state,
+    set_state,
+)
+from app.core.notifications import notify_customer_message, notify_order_event
 from app.core.whatsapp_utils import send_whatsapp_message
 from app.core.whatsapp_utils import send_template_message
-from app.domain.models import Customer, FailedEvent, Order, OrderItem, Review
+from app.domain.models import Customer, FailedEvent, Order, OrderItem, Review, PaymentStatus, OrderType
 from app.worker.marketing import process_unsubscribe
 
 router = APIRouter()
@@ -63,16 +73,81 @@ async def process_task(
     if not tenant_id:
         return {"status": "missing_tenant"}
 
+    # Web shop order return flow
+    if text_body and text_body.startswith("WEB_ORDER:"):
+        token = text_body.split("WEB_ORDER:", 1)[1].strip()
+        draft = await get_shop_draft(token)
+        if not draft:
+            await notify_customer_message(tenant_id, sender_phone, "Die Bestellung konnte nicht gefunden werden.")
+            return {"status": "web_order_missing"}
+        if draft.get("tenant_id") != tenant_id:
+            return {"status": "tenant_mismatch"}
+
+        order_id = f"order-{token}"
+        total_cents = draft.get("total_cents") or 0
+        order = Order(
+            id=order_id,
+            tenant_id=tenant_id,
+            customer_phone_hash=hash_phone(sender_phone),
+            customer_phone_id=sender_phone,
+            status="NEW",
+            payment_status=PaymentStatus.UNPAID,
+            total_cents=total_cents,
+            order_type=OrderType(draft.get("order_type") or OrderType.DELIVERY.value),
+        )
+        order.customer_name = draft.get("customer_name")
+        order.delivery_address_json = {"address": draft.get("address"), "note": draft.get("note")}
+        db.add(order)
+        for item in draft.get("items") or []:
+            db.add(
+                OrderItem(
+                    tenant_id=tenant_id,
+                    order_id=order_id,
+                    item_name=item.get("name", ""),
+                    quantity=item.get("quantity", 1),
+                    customization=item.get("customization"),
+                    price_cents=item.get("price_cents", 0),
+                )
+            )
+        await db.commit()
+        await delete_shop_draft(token)
+        summary = {
+            "order_id": order_id,
+            "items": [
+                {"name": item.get("name", ""), "quantity": item.get("quantity", 1)}
+                for item in (draft.get("items") or [])
+            ],
+            "total_cents": total_cents,
+            "order_type": draft.get("order_type"),
+            "created_at": datetime.utcnow().isoformat(),
+        }
+        try:
+            await set_customer_last_order_summary(sender_phone, tenant_id, summary)
+        except Exception:
+            pass
+        await notify_order_event(tenant_id, sender_phone, order_id, "CREATED")
+        return {"status": "web_order_created"}
+
+    if text_body and text_body.startswith("TRACK_ORDER:"):
+        order_id = text_body.split("TRACK_ORDER:", 1)[1].strip()
+        order = await db.get(Order, order_id)
+        if order:
+            await notify_order_event(tenant_id, sender_phone, order.id, order.status)
+            return {"status": "track_sent"}
+
+    last_interactive = None
+
     # Handle interactive rating responses or unsubscribes
     if msg_type == "interactive":
-        reply = message.get("interactive", {}).get("list_reply") or message.get("interactive", {}).get("button_reply")
+        interactive = message.get("interactive", {})
+        reply = interactive.get("list_reply") or interactive.get("button_reply")
         if reply and reply.get("id") == "unsubscribe":
             cust = await db.get(Customer, sender_phone)
             if cust:
                 cust.marketing_opt_in = False
                 await db.commit()
             await process_unsubscribe(sender_phone, tenant_id)
-            await send_whatsapp_message(sender_phone, "Du erhältst keine Werbung mehr. Danke!", tenant_id)
+            await notify_customer_message(tenant_id, sender_phone, "Du erhältst keine Werbung mehr. Danke!")
             return {"status": "unsubscribed"}
         if reply and reply.get("id", "").startswith("rate_"):
             stars = int(reply["id"].split("_")[1])
@@ -92,22 +167,32 @@ async def process_task(
                     db.add(review)
                 await db.commit()
                 if stars >= 4:
-                    await send_whatsapp_message(
+                    await notify_customer_message(
+                        tenant_id,
                         sender_phone,
                         "Danke! Das freut uns riesig. 😍",
-                        tenant_id,
                     )
                 else:
-                    await send_whatsapp_message(
+                    await notify_customer_message(
+                        tenant_id,
                         sender_phone,
                         "Das tut uns leid! 😔 Was war nicht in Ordnung? Schreib es uns kurz, der Chef liest mit.",
-                        tenant_id,
                     )
                     # flag waiting for feedback comment
                     r = redis.Redis(connection_pool=redis_pool)
                     await r.setex(f"feedback:{sender_phone}", 3600, order_id)
                     await r.close()
                 return {"status": "review_recorded"}
+
+        if reply:
+            # Normalize interactive taps into plain text for the agent
+            text_body = reply.get("title") or reply.get("id") or ""
+            last_user_message = text_body
+            last_interactive = {
+                "type": "list" if "list_reply" in interactive else "button",
+                "id": reply.get("id"),
+                "title": reply.get("title"),
+            }
 
     # Capture follow-up feedback after low rating
     r = redis.Redis(connection_pool=redis_pool)
@@ -127,7 +212,7 @@ async def process_task(
         r = redis.Redis(connection_pool=redis_pool)
         await r.delete(f"feedback:{sender_phone}")
         await r.close()
-        await send_whatsapp_message(sender_phone, "Danke für dein Feedback! Wir kümmern uns darum.", tenant_id)
+        await notify_customer_message(tenant_id, sender_phone, "Danke für dein Feedback! Wir kümmern uns darum.")
         return {"status": "feedback_recorded"}
 
     tenant_config = await get_tenant_config(tenant_id)
@@ -136,7 +221,7 @@ async def process_task(
     if msg_type == "location":
         loc_payload = message["location"]
         if not tenant_config or tenant_config.lat is None or tenant_config.lng is None:
-            await send_whatsapp_message(sender_phone, "Liefergebiet nicht konfiguriert.", tenant_id)
+            await notify_customer_message(tenant_id, sender_phone, "Liefergebiet nicht konfiguriert.")
             return {"status": "location_rejected"}
 
         geo_result = await resolve_delivery_target(
@@ -151,7 +236,7 @@ async def process_task(
             text_body = f"SYSTEM_EVENT: User provided valid location: {geo_result.get('address')}"
             last_user_message = text_body
         else:
-            await send_whatsapp_message(sender_phone, geo_result.get("reason", "Adresse ungültig"), tenant_id)
+            await notify_customer_message(tenant_id, sender_phone, geo_result.get("reason", "Adresse ungültig"))
             return {"status": "location_rejected"}
 
     # If no location in message, try to load cached address
@@ -172,19 +257,38 @@ async def process_task(
             prior_messages = await get_history_db(db, tenant_id, sender_phone, limit=20)
         except Exception:
             prior_messages = []
+    else:
+        prior_messages = [
+            HumanMessage(content=m.get("content", "")) if m.get("role") == "human" else AIMessage(content=m.get("content", ""))
+            for m in prior_messages
+        ]
+
+    cached_state = await get_state(tenant_id, sender_phone) or {}
+    cache_hit = bool(cached_state)
 
     initial_state = {
         "messages": prior_messages + [HumanMessage(content=text_body)],
         "tenant_id": tenant_id,
         "customer_phone": sender_phone,
-        "order_cart": payload.get("order_cart") or [],
-        "next_step": "unknown",
-        "waiting_for_location": False,
-        "order_total": order_total or 0,  # Set when cart is priced
-        "order_id": order_id or payload.get("id") or payload.get("uuid") or "",
+        "order_cart": cached_state.get("order_cart") or payload.get("order_cart") or [],
+        "pending_cart": cached_state.get("pending_cart") or [],
+        "pending_change": cached_state.get("pending_change"),
+        "next_step": cached_state.get("next_step") or "unknown",
+        "waiting_for_location": cached_state.get("waiting_for_location", False),
+        "order_total": cached_state.get("order_total") or order_total or 0,
+        "order_id": cached_state.get("order_id") or order_id or payload.get("id") or payload.get("uuid") or "",
         "tenant_stripe_id": getattr(tenant_config, "stripe_account_id", None) if tenant_config else None,
         "last_user_message": last_user_message,
-        "payment_status": None,
+        "last_interactive": last_interactive,
+        "payment_status": cached_state.get("payment_status"),
+        "checkout_confirmed": cached_state.get("checkout_confirmed", False),
+        "order_type": cached_state.get("order_type"),
+        "requested_pickup_time": cached_state.get("requested_pickup_time"),
+        "customer_name": cached_state.get("customer_name"),
+        "detected_intent": cached_state.get("detected_intent"),
+        "extracted_entities": cached_state.get("extracted_entities"),
+        "detected_locale": cached_state.get("detected_locale"),
+        "state_loaded_from_cache": cache_hit,
     }
 
     task_execution_count = int(request.headers.get("X-CloudTasks-TaskExecutionCount", 0))
@@ -204,6 +308,34 @@ async def process_task(
             pass
         try:
             await append_history_db(db, tenant_id, sender_phone, result["messages"])
+        except Exception:
+            pass
+        try:
+            await set_customer_locale(sender_phone, tenant_id, result.get("detected_locale"))
+        except Exception:
+            pass
+        try:
+            await set_state(
+                tenant_id,
+                sender_phone,
+                {
+                    "order_cart": result.get("order_cart"),
+                    "pending_cart": result.get("pending_cart"),
+                    "pending_change": result.get("pending_change"),
+                    "next_step": result.get("next_step"),
+                    "waiting_for_location": result.get("waiting_for_location"),
+                    "order_total": result.get("order_total"),
+                    "order_id": result.get("order_id"),
+                    "payment_status": result.get("payment_status"),
+                    "checkout_confirmed": result.get("checkout_confirmed"),
+                    "order_type": result.get("order_type"),
+                    "requested_pickup_time": result.get("requested_pickup_time"),
+                    "customer_name": result.get("customer_name"),
+                    "detected_intent": result.get("detected_intent"),
+                    "extracted_entities": result.get("extracted_entities"),
+                    "detected_locale": result.get("detected_locale"),
+                },
+            )
         except Exception:
             pass
 

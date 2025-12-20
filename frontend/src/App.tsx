@@ -12,6 +12,9 @@ import { SettingsPage } from "./features/settings/settings-page";
 import { ReportsPage } from "./features/reports/reports-page";
 import { BroadcastsPage } from "./features/broadcasts/broadcasts-page";
 import { ReviewsPage } from "./features/reviews/reviews-page";
+import { BotSimulatorPage } from "./features/preview/bot-simulator-page";
+import { MenuPage } from "./features/shop/menu-page";
+import { SuccessPage } from "./features/shop/success-page";
 
 const App = () => {
   return (
@@ -19,6 +22,8 @@ const App = () => {
       <Route path="/" element={<HomePage />} />
       <Route path="/login" element={<LoginPage />} />
       <Route path="/onboarding" element={<OnboardingPage />} />
+      <Route path="/s/:tenantId" element={<MenuPage />} />
+      <Route path="/s/:tenantId/success" element={<SuccessPage />} />
       <Route
         path="/dashboard"
         element={
@@ -42,6 +47,7 @@ const App = () => {
         <Route path="broadcasts" element={<BroadcastsPage />} />
         <Route path="reviews" element={<ReviewsPage />} />
         <Route path="reports" element={<ReportsPage />} />
+        <Route path="bot" element={<BotSimulatorPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/login" />} />
     </Routes>

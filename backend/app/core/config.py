@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     INVOICE_BUCKET_NAME: str | None = None  # Optional override for invoices (falls back to GCS_BUCKET_NAME)
     STRIPE_SECRET_KEY: str | None = None  # Optional for online payments
     STRIPE_WEBHOOK_SECRET: str | None = None  # For verifying Stripe webhooks
+    SHOP_BASE_URL: str | None = None  # Base URL for web shop deep links
+    SERVICE_FEE_CENTS: int = 99
 
     # Database (Cloud SQL)
     DB_USER: str
