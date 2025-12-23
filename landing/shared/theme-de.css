@@ -1,0 +1,43 @@
+:root {
+  --bg: #f7f8fa;
+  --surface: #ffffff;
+  --surface-alt: #f3f5f8;
+  --text: #0b1220;
+  --muted: #4b5563;
+  --accent: #1b3a57;
+  --border: #e6e9ef;
+  --shadow: 0 22px 46px rgba(15, 23, 42, 0.08);
+  --card-shadow: 0 12px 28px rgba(15, 23, 42, 0.06);
+  --radius: 10px;
+  --font-head: "Merriweather", serif;
+  --font-body: "Source Sans 3", "Helvetica Neue", Arial, sans-serif;
+}
+
+body {
+  background: #f7f8fa;
+}
+
+.header {
+  border-bottom: 1px solid rgba(15, 23, 42, 0.05);
+}
+
+.hero-image {
+  background: #ffffff;
+}
+
+.badge {
+  background: rgba(27, 58, 87, 0.08);
+}
+
+.notice {
+  background: rgba(27, 58, 87, 0.08);
+}
+
+.trust-chip {
+  background: rgba(27, 58, 87, 0.08);
+}
+
+.card-icon {
+  background: rgba(31, 42, 68, 0.08);
+  color: var(--accent);
+}

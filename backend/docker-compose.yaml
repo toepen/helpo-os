@@ -15,6 +15,23 @@ services:
     ports:
       - "6379:6379"
 
+  app:
+    build: .
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://gastro-admin:gastroAdmin@db:5432/helpo-gastro
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+    ports:
+      - "8000:8000"
+    volumes:
+      - .:/app
+    depends_on:
+      - db
+      - redis
+
   alembic:
     image: python:3.11-slim
     working_dir: /app

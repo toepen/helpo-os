@@ -10,4 +10,9 @@ export type OrderCardData = {
   order_type?: string;
   status?: string;
   payment_status?: string;
+  delivery_provider?: string;
+  delivery_tracking_url?: string | null;
+  delivery_status?: string | null;
+  driver_id?: string | null;
+  driver_location?: { lat: number; lng: number; ts?: string; order_id?: string } | null;
 };

@@ -1,4 +1,6 @@
 import json
+import secrets
+import re
 from datetime import datetime
 
 import redis.asyncio as redis
@@ -6,10 +8,18 @@ from fastapi import APIRouter, Body, Depends, Request
 from sqlalchemy import select
 from langchain_core.messages import AIMessage, HumanMessage
 
-from app.agent.graph import agent_app
-from app.agent.tools import get_tenant_config, hash_phone, set_customer_locale, set_customer_last_order_summary
+from app.agent.registry import get_agent_app
+from app.agent.tools import (
+    get_tenant_config,
+    get_tenant_settings,
+    hash_phone,
+    set_customer_locale,
+    set_customer_last_order_summary,
+)
+from app.core.audio import generate_voice_reply, transcribe_audio
 from app.core.database import AsyncSession, get_db
-from app.core.history import append_history_db, get_history_db
+from app.core.history import get_history_db
+from app.core.inbox import publish_inbox_event, record_conversation_messages
 from app.core.geo import resolve_delivery_target
 from app.core.redis import (
     redis_pool,
@@ -21,9 +31,32 @@ from app.core.redis import (
     set_state,
 )
 from app.core.notifications import notify_customer_message, notify_order_event
-from app.core.whatsapp_utils import send_whatsapp_message
-from app.core.whatsapp_utils import send_template_message
-from app.domain.models import Customer, FailedEvent, Order, OrderItem, Review, PaymentStatus, OrderType
+from app.core.order_utils import ensure_order_code
+from app.core.appointments import build_appointment_status_message, get_appointment_copy
+from app.core.redis import set_shop_draft, get_last_order_for_phone
+from app.core.whatsapp_utils import (
+    download_media,
+    get_media_url,
+    send_template_message,
+    send_whatsapp_audio,
+    send_whatsapp_message,
+    upload_media_bytes,
+)
+from app.domain.models import (
+    Appointment,
+    ConversationMode,
+    Customer,
+    FailedEvent,
+    MessageChannel,
+    MessageDirection,
+    MessageSender,
+    Order,
+    OrderItem,
+    OrderType,
+    PaymentStatus,
+    Review,
+    Tenant,
+)
 from app.worker.marketing import process_unsubscribe
 
 router = APIRouter()
@@ -69,9 +102,109 @@ async def process_task(
     except (TypeError, KeyError, IndexError):
         return {"status": "no_text_message"}
 
+    contact_name = None
+    try:
+        contact_name = (whatsapp_data.get("contacts") or [{}])[0].get("profile", {}).get("name")
+    except Exception:
+        contact_name = None
+
     # Safety: ensure tasks can't cross tenants
     if not tenant_id:
         return {"status": "missing_tenant"}
+
+    tenant_config = await get_tenant_config(tenant_id)
+    tenant_settings = await get_tenant_settings(tenant_id)
+
+    input_is_audio = msg_type == "audio"
+    if input_is_audio:
+        audio_id = (message.get("audio") or {}).get("id")
+        if not audio_id:
+            await notify_customer_message(tenant_id, sender_phone, "Ich konnte die Sprachnachricht nicht lesen.")
+            return {"status": "audio_missing_id"}
+        try:
+            media_info = await get_media_url(audio_id)
+            media_url = media_info.get("url")
+            if not media_url:
+                raise ValueError("Missing media url")
+            audio_bytes = await download_media(media_url)
+            preferred_locale = None
+            try:
+                locale_row = await db.execute(
+                    select(Customer.preferred_locale).where(
+                        Customer.phone_id == sender_phone,
+                        Customer.tenant_id == tenant_id,
+                    )
+                )
+                preferred_locale = locale_row.scalar_one_or_none()
+            except Exception:
+                preferred_locale = None
+            voice_config = tenant_settings.voice_config if tenant_settings else {}
+            voice_language = None
+            if isinstance(voice_config, dict):
+                voice_language = voice_config.get("language")
+            language = preferred_locale or voice_language or (tenant_settings.locale if tenant_settings else None) or "de"
+            text_body = await transcribe_audio(audio_bytes, language=language)
+            last_user_message = text_body
+        except Exception:
+            await notify_customer_message(tenant_id, sender_phone, "Ich konnte die Sprachnachricht nicht verstehen.")
+            return {"status": "audio_transcription_failed"}
+
+    user_preview = text_body or f"[{msg_type or 'message'}]"
+    payload_hint = {"type": msg_type}
+    if msg_type == "audio":
+        payload_hint["audio_id"] = (message.get("audio") or {}).get("id")
+    if msg_type == "location":
+        payload_hint["location"] = message.get("location")
+
+    convo = None
+    try:
+        convo = await record_conversation_messages(
+            db,
+            tenant_id=tenant_id,
+            channel=MessageChannel.WHATSAPP,
+            external_id=sender_phone,
+            messages=[
+                {
+                    "sender_type": MessageSender.USER,
+                    "direction": MessageDirection.INBOUND,
+                    "content": user_preview,
+                    "payload": payload_hint,
+                }
+            ],
+            display_name=contact_name,
+            publish=True,
+        )
+    except Exception:
+        convo = None
+
+    escalation_keywords = ["hilfe", "mensch", "mitarbeiter", "chef", "support", "beschwerde"]
+    if text_body and any(k in text_body.lower() for k in escalation_keywords):
+        if convo:
+            convo.mode = ConversationMode.HUMAN
+            convo.last_human_at = datetime.utcnow()
+            await db.commit()
+            await publish_inbox_event(
+                tenant_id,
+                {
+                    "type": "conversation.mode",
+                    "conversation_id": convo.id,
+                    "mode": convo.mode.value,
+                    "reason": "keyword",
+                },
+            )
+        try:
+            owner_phone = tenant_settings.handover_notify_phone if tenant_settings else None
+            if owner_phone:
+                alert = (
+                    f"🚨 *Kundensupport benötigt*\n\n"
+                    f"Kontakt: {sender_phone}\n"
+                    f"Nachricht: {text_body}\n\n"
+                    f"Bitte im Posteingang prüfen."
+                )
+                await notify_customer_message(tenant_id, owner_phone, alert)
+        except Exception:
+            pass
+        return {"status": "handover_required"}
 
     # Web shop order return flow
     if text_body and text_body.startswith("WEB_ORDER:"):
@@ -94,6 +227,7 @@ async def process_task(
             payment_status=PaymentStatus.UNPAID,
             total_cents=total_cents,
             order_type=OrderType(draft.get("order_type") or OrderType.DELIVERY.value),
+            payment_method=draft.get("payment_method"),
         )
         order.customer_name = draft.get("customer_name")
         order.delivery_address_json = {"address": draft.get("address"), "note": draft.get("note")}
@@ -193,6 +327,10 @@ async def process_task(
                 "id": reply.get("id"),
                 "title": reply.get("title"),
             }
+            if reply.get("id", "").startswith("appt_confirm:") or reply.get("id", "").startswith("appt_decline:"):
+                text_body = reply.get("id") or text_body
+            if reply.get("id", "").startswith("order_change:") or reply.get("id", "").startswith("order_cancel:"):
+                text_body = reply.get("id") or text_body
 
     # Capture follow-up feedback after low rating
     r = redis.Redis(connection_pool=redis_pool)
@@ -215,7 +353,85 @@ async def process_task(
         await notify_customer_message(tenant_id, sender_phone, "Danke für dein Feedback! Wir kümmern uns darum.")
         return {"status": "feedback_recorded"}
 
-    tenant_config = await get_tenant_config(tenant_id)
+    if text_body:
+        lowered = text_body.strip().lower()
+        order_target = None
+        if lowered in {"ändern", "aendern", "stornieren", "abbrechen"}:
+            order_target = await get_last_order_for_phone(tenant_id, sender_phone)
+        if text_body.startswith("order_change:"):
+            order_target = text_body.split("order_change:", 1)[1].strip()
+            lowered = "ändern"
+        if text_body.startswith("order_cancel:"):
+            order_target = text_body.split("order_cancel:", 1)[1].strip()
+            lowered = "stornieren"
+        if order_target and lowered in {"ändern", "aendern"}:
+            order = await db.get(Order, order_target)
+            if not order or order.tenant_id != tenant_id:
+                await notify_customer_message(tenant_id, sender_phone, "Ich finde keine passende Bestellung.")
+                return {"status": "order_change_missing"}
+            if order.status in {"COOKING", "READY", "DELIVERED"}:
+                await notify_customer_message(
+                    tenant_id,
+                    sender_phone,
+                    "Die Bestellung ist bereits in Zubereitung. Änderungen sind leider nicht mehr möglich.",
+                )
+                return {"status": "order_change_locked"}
+            if not order.order_code:
+                order.order_code = await ensure_order_code(tenant_id, order.id)
+                await db.commit()
+            base = settings.SHOP_BASE_URL.rstrip("/") if settings.SHOP_BASE_URL else "http://localhost:5173"
+            link = f"{base}/s/{tenant_id}/order/{order.order_code}?phone={sender_phone}"
+            await notify_customer_message(
+                tenant_id,
+                sender_phone,
+                f"Hier kannst du deine Bestellung anpassen oder stornieren:\n{link}",
+            )
+            return {"status": "order_change_link"}
+        if order_target and lowered in {"stornieren", "abbrechen"}:
+            order = await db.get(Order, order_target)
+            if not order or order.tenant_id != tenant_id:
+                await notify_customer_message(tenant_id, sender_phone, "Ich finde keine passende Bestellung.")
+                return {"status": "order_cancel_missing"}
+            if order.status in {"COOKING", "READY", "DELIVERED"}:
+                await notify_customer_message(
+                    tenant_id,
+                    sender_phone,
+                    "Die Bestellung ist bereits in Zubereitung. Stornierung ist leider nicht mehr möglich.",
+                )
+                return {"status": "order_cancel_locked"}
+            if not order.order_code:
+                order.order_code = await ensure_order_code(tenant_id, order.id)
+                await db.commit()
+            base = settings.SHOP_BASE_URL.rstrip("/") if settings.SHOP_BASE_URL else "http://localhost:5173"
+            link = f"{base}/s/{tenant_id}/order/{order.order_code}?phone={sender_phone}"
+            await notify_customer_message(
+                tenant_id,
+                sender_phone,
+                f"Hier kannst du deine Bestellung verwalten:\n{link}",
+            )
+            return {"status": "order_cancel_link"}
+
+        if text_body.startswith("appt_confirm:") or text_body.startswith("appt_decline:"):
+            appt_id = text_body.split(":", 1)[1].strip()
+            next_status = "CONFIRMED" if text_body.startswith("appt_confirm:") else "DECLINED"
+            appt = await db.get(Appointment, appt_id)
+            if not appt or appt.tenant_id != tenant_id:
+                await notify_customer_message(tenant_id, sender_phone, "Ich finde keine passende Anfrage.")
+                return {"status": "appointment_missing"}
+            appt.status = next_status
+            await db.commit()
+            tenant = await db.get(Tenant, tenant_id)
+            copy = get_appointment_copy(getattr(tenant, "business_type", None) if tenant else None)
+            if appt.customer_phone:
+                msg = build_appointment_status_message(
+                    copy["label"],
+                    next_status,
+                    start_time=appt.start_time,
+                    party_size=appt.party_size,
+                )
+                await notify_customer_message(tenant_id, appt.customer_phone, msg)
+            await notify_customer_message(tenant_id, sender_phone, f"{copy['label']} {next_status.lower()}.")
+            return {"status": "appointment_updated"}
 
     # Intercept location message and cache geocoded result
     if msg_type == "location":
@@ -249,6 +465,31 @@ async def process_task(
             text_body = f"SYSTEM_EVENT: Cached location: {cached_data.get('address')}"
             last_user_message = text_body
 
+    if convo and convo.mode == ConversationMode.HUMAN:
+        timeout_minutes = 60
+        try:
+            timeout_minutes = int(tenant_settings.handover_timeout_minutes or 60) if tenant_settings else 60
+        except Exception:
+            timeout_minutes = 60
+        if timeout_minutes > 0 and convo.last_human_at:
+            elapsed = (datetime.utcnow() - convo.last_human_at).total_seconds() / 60
+            if elapsed >= timeout_minutes:
+                convo.mode = ConversationMode.AI
+                await db.commit()
+                await publish_inbox_event(
+                    tenant_id,
+                    {
+                        "type": "conversation.mode",
+                        "conversation_id": convo.id,
+                        "mode": convo.mode.value,
+                        "reason": "timeout",
+                    },
+                )
+            else:
+                return {"status": "handover_active"}
+        else:
+            return {"status": "handover_active"}
+
     # Load recent history for context (lightweight)
     # Prefer Redis history; if empty, fall back to DB
     prior_messages = await get_history_messages(tenant_id, sender_phone, limit=20)
@@ -273,6 +514,7 @@ async def process_task(
         "order_cart": cached_state.get("order_cart") or payload.get("order_cart") or [],
         "pending_cart": cached_state.get("pending_cart") or [],
         "pending_change": cached_state.get("pending_change"),
+        "pending_appointment": cached_state.get("pending_appointment"),
         "next_step": cached_state.get("next_step") or "unknown",
         "waiting_for_location": cached_state.get("waiting_for_location", False),
         "order_total": cached_state.get("order_total") or order_total or 0,
@@ -295,11 +537,60 @@ async def process_task(
 
     try:
         # 2. Run LangGraph
+        agent_app = await get_agent_app(tenant_id)
         result = await agent_app.ainvoke(initial_state)
         ai_response = result["messages"][-1].content
 
+        if ai_response:
+            url_matches = re.findall(r"https?://\\S+", ai_response)
+            if url_matches:
+                stripped = ai_response.strip()
+                if stripped in url_matches:
+                    ai_response = f"Hier ist der Link:\\n{stripped}"
+
         # 3. Send Reply via WhatsApp API
-        await send_whatsapp_message(sender_phone, ai_response, tenant_id)
+        reply_mode = (tenant_settings.reply_mode if tenant_settings else "TEXT") or "TEXT"
+        reply_mode = reply_mode.upper()
+        sent_text = False
+        voice_config = tenant_settings.voice_config if tenant_settings else {}
+        if not isinstance(voice_config, dict):
+            voice_config = {}
+        policy = voice_config.get("policy") or "only_if_voice_in"
+        voice_enabled = voice_config.get("enabled", True)
+        allow_voice = reply_mode in {"VOICE", "BOTH"}
+        if not voice_enabled:
+            allow_voice = False
+        elif policy == "always":
+            allow_voice = allow_voice
+        elif policy == "never":
+            allow_voice = False
+        else:
+            allow_voice = allow_voice and input_is_audio
+        has_link = bool(ai_response and re.search(r"https?://\\S+", ai_response))
+        max_tts_chars = voice_config.get("max_tts_chars")
+        try:
+            max_tts_chars = int(max_tts_chars) if max_tts_chars is not None else None
+        except Exception:
+            max_tts_chars = None
+        if max_tts_chars and ai_response and len(ai_response) > max_tts_chars:
+            allow_voice = False
+        if ai_response and allow_voice:
+            try:
+                voice = voice_config.get("voice")
+                if voice not in {"alloy", "shimmer", "nova"}:
+                    voice = "alloy"
+                link_handling = voice_config.get("link_handling") or "intro_then_link"
+                if not has_link or link_handling != "text_only":
+                    audio_bytes = await generate_voice_reply(ai_response, voice=voice or "alloy")
+                    media_id = await upload_media_bytes(audio_bytes, "audio/mpeg", tenant_id)
+                    await send_whatsapp_audio(sender_phone, media_id, tenant_id)
+            except Exception:
+                reply_mode = "TEXT" if reply_mode == "VOICE" else reply_mode
+        if ai_response and (reply_mode in {"TEXT", "BOTH"} or not allow_voice or has_link):
+            await send_whatsapp_message(sender_phone, ai_response, tenant_id)
+            sent_text = True
+        if not sent_text and not ai_response:
+            await send_whatsapp_message(sender_phone, "Danke! Wie kann ich dir helfen?", tenant_id)
 
         # 4. Persist updated history/state to DB (simple transcript)
         try:
@@ -307,7 +598,21 @@ async def process_task(
         except Exception:
             pass
         try:
-            await append_history_db(db, tenant_id, sender_phone, result["messages"])
+            log_text = ai_response or "Danke! Wie kann ich dir helfen?"
+            await record_conversation_messages(
+                db,
+                tenant_id=tenant_id,
+                channel=MessageChannel.WHATSAPP,
+                external_id=sender_phone,
+                messages=[
+                    {
+                        "sender_type": MessageSender.BOT,
+                        "direction": MessageDirection.OUTBOUND,
+                        "content": log_text,
+                    }
+                ],
+                publish=True,
+            )
         except Exception:
             pass
         try:
@@ -322,6 +627,7 @@ async def process_task(
                     "order_cart": result.get("order_cart"),
                     "pending_cart": result.get("pending_cart"),
                     "pending_change": result.get("pending_change"),
+                    "pending_appointment": result.get("pending_appointment"),
                     "next_step": result.get("next_step"),
                     "waiting_for_location": result.get("waiting_for_location"),
                     "order_total": result.get("order_total"),

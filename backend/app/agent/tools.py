@@ -2,7 +2,8 @@ from sqlalchemy import select, func, desc
 
 from app.core.database import AsyncSessionLocal
 from app.core.geo import validate_delivery_address
-from app.domain.models import MenuItem, MenuModifier, OrderItem, Order, Tenant, TenantSettings
+from app.core.tenant_settings import get_tenant_settings as fetch_tenant_settings
+from app.domain.models import MenuItem, MenuModifier, OrderItem, Order, Tenant
 import hashlib
 from datetime import datetime
 
@@ -29,6 +30,20 @@ async def get_menu_context(tenant_id: str) -> str:
                 for item in items
             ]
         )
+
+
+async def get_menu_signature(tenant_id: str) -> str:
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(
+            select(
+                func.count(MenuItem.id),
+                func.max(MenuItem.id),
+                func.max(MenuItem.updated_at),
+            ).where(MenuItem.tenant_id == tenant_id)
+        )
+        count, max_id, max_updated = result.first() or (0, None, None)
+    updated = max_updated.isoformat() if isinstance(max_updated, datetime) else ""
+    return f"{count}:{max_id or 0}:{updated}"
 
 
 async def get_tenant_config(tenant_id: str):
@@ -93,8 +108,7 @@ async def get_menu_item_by_number(tenant_id: str, number: int):
 
 async def get_tenant_settings(tenant_id: str):
     async with AsyncSessionLocal() as db:
-        res = await db.execute(select(TenantSettings).where(TenantSettings.tenant_id == tenant_id))
-        return res.scalar_one_or_none()
+        return await fetch_tenant_settings(db, tenant_id)
 
 
 async def get_modifiers_text(tenant_id: str) -> str:

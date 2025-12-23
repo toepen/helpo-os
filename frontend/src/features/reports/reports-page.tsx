@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { format } from "date-fns";
 import { de } from "date-fns/locale";
-import { FileText, X } from "lucide-react";
+import { FileText, ListChecks, MessageCircle, Receipt, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { PageToolbar } from "@/components/layout/page-toolbar";
 import { api } from "@/lib/api";
+import { useTenantSettings } from "@/hooks/use-tenant-settings";
 
 type OrderRow = {
   id: string;
@@ -22,10 +24,11 @@ type OrderRow = {
 };
 
 export const ReportsPage = () => {
+  const { data: settings } = useTenantSettings();
   const [orders, setOrders] = useState<OrderRow[]>([]);
   const [selected, setSelected] = useState<OrderRow | null>(null);
   const [showInvoice, setShowInvoice] = useState(false);
-  const [activeTab, setActiveTab] = useState<"DONE" | "FEEDBACK" | "TAX">("DONE");
+  const [activeTab, setActiveTab] = useState<"DONE" | "CANCELLED" | "FEEDBACK" | "TAX">("DONE");
   const [search, setSearch] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -35,18 +38,30 @@ export const ReportsPage = () => {
 
   useEffect(() => {
     const load = async () => {
-      const res = await api.get("/api/orders");
+      const res = await api.get("/api/reports/orders");
       const all = (res.data as OrderRow[]) || [];
-      const done = all.filter((o) => ["DONE", "DELIVERED"].includes(String(o.status)));
-      done.sort((a, b) => {
+      all.sort((a, b) => {
         const at = a.created_at ? new Date(a.created_at).getTime() : 0;
         const bt = b.created_at ? new Date(b.created_at).getTime() : 0;
         return bt - at;
       });
-      setOrders(done);
+      setOrders(all);
     };
     load();
   }, []);
+
+  useEffect(() => {
+    const flags = settings?.feature_flags || {};
+    const allowed = [
+      flags.reports_done !== false ? "DONE" : null,
+      flags.reports_done !== false ? "CANCELLED" : null,
+      flags.reports_feedback !== false ? "FEEDBACK" : null,
+      flags.reports_tax !== false ? "TAX" : null,
+    ].filter(Boolean) as Array<"DONE" | "CANCELLED" | "FEEDBACK" | "TAX">;
+    if (allowed.length > 0 && !allowed.includes(activeTab)) {
+      setActiveTab(allowed[0]);
+    }
+  }, [settings, activeTab]);
 
   useEffect(() => {
     if (activeTab !== "TAX") return;
@@ -70,7 +85,7 @@ export const ReportsPage = () => {
     );
   }, [selected]);
 
-  const filteredOrders = useMemo(() => {
+  const baseFilteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
     const fromTs = dateFrom ? new Date(dateFrom).setHours(0, 0, 0, 0) : null;
     const toTs = dateTo ? new Date(dateTo).setHours(23, 59, 59, 999) : null;
@@ -92,31 +107,85 @@ export const ReportsPage = () => {
     });
   }, [orders, search, dateFrom, dateTo]);
 
+  const filteredOrders = useMemo(
+    () => baseFilteredOrders.filter((o) => ["DONE", "DELIVERED"].includes(String(o.status))),
+    [baseFilteredOrders],
+  );
+
+  const cancelledOrders = useMemo(
+    () => baseFilteredOrders.filter((o) => String(o.status) === "CANCELLED"),
+    [baseFilteredOrders],
+  );
+  const doneCount = filteredOrders.length;
+  const cancelledCount = cancelledOrders.length;
+
   return (
     <div className="space-y-6">
+      <PageToolbar title="Berichte" subtitle="Übersichten, Feedback und Steuerberichte." />
       <div className="grid gap-4 lg:grid-cols-[220px_1fr]">
         <div className="flex flex-col gap-2">
-          <Button
-            variant={activeTab === "DONE" ? "default" : "outline"}
-            className="justify-start"
-            onClick={() => setActiveTab("DONE")}
-          >
-            Abgeschlossen
-          </Button>
-          <Button
-            variant={activeTab === "FEEDBACK" ? "default" : "outline"}
-            className="justify-start"
-            onClick={() => setActiveTab("FEEDBACK")}
-          >
-            Feedback & Opt-Out
-          </Button>
-          <Button
-            variant={activeTab === "TAX" ? "default" : "outline"}
-            className="justify-start"
-            onClick={() => setActiveTab("TAX")}
-          >
-            Steuerbericht
-          </Button>
+          {(settings?.feature_flags?.reports_done ?? true) ? (
+            <Button
+              variant={activeTab === "DONE" ? "primary" : "secondary"}
+              className="justify-between"
+              onClick={() => setActiveTab("DONE")}
+            >
+              <span className="inline-flex items-center gap-2">
+                <ListChecks className="h-4 w-4" />
+                Abgeschlossen
+              </span>
+              <span
+                className={`ml-2 inline-flex min-w-[28px] items-center justify-center rounded-full px-2 py-0.5 text-xs font-semibold ${
+                  activeTab === "DONE" ? "bg-white/20 text-white" : "bg-slate-200 text-slate-700"
+                }`}
+              >
+                {doneCount}
+              </span>
+            </Button>
+          ) : null}
+          {(settings?.feature_flags?.reports_done ?? true) ? (
+            <Button
+              variant={activeTab === "CANCELLED" ? "primary" : "secondary"}
+              className="justify-between"
+              onClick={() => setActiveTab("CANCELLED")}
+            >
+              <span className="inline-flex items-center gap-2">
+                <X className="h-4 w-4" />
+                Storniert
+              </span>
+              <span
+                className={`ml-2 inline-flex min-w-[28px] items-center justify-center rounded-full px-2 py-0.5 text-xs font-semibold ${
+                  activeTab === "CANCELLED" ? "bg-white/20 text-white" : "bg-slate-200 text-slate-700"
+                }`}
+              >
+                {cancelledCount}
+              </span>
+            </Button>
+          ) : null}
+          {(settings?.feature_flags?.reports_feedback ?? true) ? (
+            <Button
+              variant={activeTab === "FEEDBACK" ? "primary" : "secondary"}
+              className="justify-start"
+              onClick={() => setActiveTab("FEEDBACK")}
+            >
+              <span className="inline-flex items-center gap-2">
+                <MessageCircle className="h-4 w-4" />
+                Feedback & Opt-Out
+              </span>
+            </Button>
+          ) : null}
+          {(settings?.feature_flags?.reports_tax ?? true) ? (
+            <Button
+              variant={activeTab === "TAX" ? "primary" : "secondary"}
+              className="justify-start"
+              onClick={() => setActiveTab("TAX")}
+            >
+              <span className="inline-flex items-center gap-2">
+                <Receipt className="h-4 w-4" />
+                Steuerbericht
+              </span>
+            </Button>
+          ) : null}
         </div>
         <Card className="p-4">
           {activeTab === "DONE" ? (
@@ -150,6 +219,64 @@ export const ReportsPage = () => {
             ) : (
               <div className="divide-y">
                 {filteredOrders.map((order) => (
+                  <button
+                    key={order.id}
+                    className="w-full text-left py-3 flex items-center justify-between gap-4 hover:bg-slate-50 rounded-lg px-2"
+                    onClick={() => {
+                      setSelected(order);
+                      setShowInvoice(false);
+                    }}
+                  >
+                    <div>
+                      <p className="text-sm font-semibold text-slate-900">#{order.id.slice(-6)}</p>
+                      <p className="text-xs text-slate-500">
+                        {order.created_at
+                          ? format(new Date(order.created_at), "dd.MM.yyyy • HH:mm", { locale: de })
+                          : "Unbekannt"}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-sm font-semibold text-slate-900">
+                        {((order.total_cents || 0) / 100).toFixed(2).replace(".", ",")} €
+                      </p>
+                      <p className="text-xs text-slate-500">{order.customer_name || "Gast"}</p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : activeTab === "CANCELLED" ? (
+          <div className="space-y-4">
+            <div className="flex flex-wrap gap-2">
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Suche nach Name, ID, Adresse"
+                className="max-w-xs"
+              />
+              <Input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
+              <Input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setSearch("");
+                  setDateFrom("");
+                  setDateTo("");
+                }}
+              >
+                Reset
+              </Button>
+              <span className="ml-auto text-xs text-slate-500 self-center">
+                {cancelledOrders.length} Einträge
+              </span>
+            </div>
+
+            {cancelledOrders.length === 0 ? (
+              <p className="text-sm text-slate-500">Keine stornierten Bestellungen im Filter.</p>
+            ) : (
+              <div className="divide-y">
+                {cancelledOrders.map((order) => (
                   <button
                     key={order.id}
                     className="w-full text-left py-3 flex items-center justify-between gap-4 hover:bg-slate-50 rounded-lg px-2"

@@ -1,3 +1,4 @@
+import json
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
@@ -7,12 +8,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import AsyncSession, get_db
+from app.core.tenant_settings import get_tenant_settings, get_or_create_tenant_settings
 from app.api.deps import get_current_tenant_id
-from app.domain.models import MenuItem, MenuModifier, TenantSettings
+from app.domain.models import MenuItem, MenuModifier
 from app.domain.schemas import MenuItemCreate, MenuItemUpdate
 
 router = APIRouter()
 storage_client = storage.Client()
+
+async def _ensure_menu_enabled(db: AsyncSession, tenant_id: str) -> None:
+    settings_row = await get_tenant_settings(db, tenant_id)
+    if settings_row and settings_row.feature_flags:
+        if settings_row.feature_flags.get("menu_manage") is False:
+            raise HTTPException(status_code=403, detail="Menu management disabled for this tenant.")
 
 
 @router.get("/items")
@@ -20,6 +28,7 @@ async def list_menu_items(
     tenant_id: str = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_db),
 ):
+    await _ensure_menu_enabled(db, tenant_id)
     result = await db.execute(select(MenuItem).where(MenuItem.tenant_id == tenant_id))
     items = result.scalars().all()
     return [
@@ -53,6 +62,7 @@ async def create_menu_item(
     """
     Multipart Form Upload: Handles data + image in one request.
     """
+    await _ensure_menu_enabled(db, tenant_id)
     image_url = None
 
     if file:
@@ -88,6 +98,7 @@ async def toggle_stock(
     """
     Quickly mark item as 'Sold Out' (86'ing).
     """
+    await _ensure_menu_enabled(db, tenant_id)
     result = await db.execute(select(MenuItem).where(MenuItem.id == item_id, MenuItem.tenant_id == tenant_id))
     item = result.scalar_one_or_none()
     if not item:
@@ -106,6 +117,7 @@ async def update_menu_item(
     tenant_id: str = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_db),
 ):
+    await _ensure_menu_enabled(db, tenant_id)
     result = await db.execute(select(MenuItem).where(MenuItem.id == item_id, MenuItem.tenant_id == tenant_id))
     item = result.scalar_one_or_none()
     if not item:
@@ -141,6 +153,11 @@ async def batch_create_menu_items(
     tenant_id: str = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_db),
 ):
+    await _ensure_menu_enabled(db, tenant_id)
+    tenant_settings = await get_tenant_settings(db, tenant_id)
+    if tenant_settings and tenant_settings.feature_flags:
+        if tenant_settings.feature_flags.get("menu_upload_csv") is False:
+            raise HTTPException(status_code=403, detail="Menu import disabled for this tenant.")
     created_ids = []
     for data in items:
         try:
@@ -170,24 +187,38 @@ async def get_settings(
     tenant_id: str = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_db),
 ):
-    res = await db.execute(select(TenantSettings).where(TenantSettings.tenant_id == tenant_id))
-    settings_obj = res.scalar_one_or_none()
-    if not settings_obj:
-        settings_obj = TenantSettings(tenant_id=tenant_id)
-        db.add(settings_obj)
-        await db.commit()
-        await db.refresh(settings_obj)
+    settings_obj = await get_or_create_tenant_settings(db, tenant_id)
+    if settings_obj.feature_flags and settings_obj.feature_flags.get("settings_access") is False:
+        raise HTTPException(status_code=403, detail="Settings access disabled for this tenant.")
     return {
         "opening_hours": settings_obj.opening_hours,
         "payment_methods": settings_obj.payment_methods,
         "address_imprint": settings_obj.address_imprint,
         "ai_persona_instructions": settings_obj.ai_persona_instructions,
         "locale": settings_obj.locale,
+        "reply_mode": settings_obj.reply_mode or "TEXT",
+        "voice_config": settings_obj.voice_config or {},
+        "appointment_mode": settings_obj.appointment_mode or "NONE",
+        "appointment_provider_url": settings_obj.appointment_provider_url,
+        "appointment_slot_minutes": settings_obj.appointment_slot_minutes or 90,
+        "appointment_capacity": settings_obj.appointment_capacity or 0,
+        "appointment_grace_minutes": settings_obj.appointment_grace_minutes or 30,
+        "appointment_notify_phone": settings_obj.appointment_notify_phone,
+        "handover_notify_phone": settings_obj.handover_notify_phone,
+        "handover_timeout_minutes": settings_obj.handover_timeout_minutes or 60,
+        "delivery_provider": settings_obj.delivery_provider or "NONE",
+        "delivery_api_key": settings_obj.delivery_api_key,
+        "delivery_client_id": settings_obj.delivery_client_id,
+        "delivery_customer_id": settings_obj.delivery_customer_id,
+        "delivery_webhook_secret": settings_obj.delivery_webhook_secret,
+        "driver_notify_whatsapp": settings_obj.driver_notify_whatsapp,
         "whatsapp_business_number": settings_obj.whatsapp_business_number,
         "payment_config": settings_obj.payment_config or {},
         "minimum_order_cents": settings_obj.minimum_order_cents or 0,
         "delivery_fee_cents": settings_obj.delivery_fee_cents or 0,
         "vat_rate_percent": settings_obj.vat_rate_percent if settings_obj.vat_rate_percent is not None else 19.0,
+        "feature_flags": settings_obj.feature_flags or {},
+        "ui_theme": settings_obj.ui_theme or {},
     }
 
 
@@ -198,29 +229,90 @@ async def update_settings(
     address_imprint: str = Form(...),
     ai_persona_instructions: str = Form(...),
     locale: str = Form("de"),
+    reply_mode: str = Form("TEXT"),
+    voice_config: str | None = Form(None),
+    appointment_mode: str = Form("NONE"),
+    appointment_provider_url: str | None = Form(None),
+    appointment_slot_minutes: int = Form(90),
+    appointment_capacity: int = Form(0),
+    appointment_grace_minutes: int = Form(30),
+    appointment_notify_phone: str | None = Form(None),
+    handover_notify_phone: str | None = Form(None),
+    handover_timeout_minutes: int = Form(60),
+    delivery_provider: str = Form("NONE"),
+    delivery_api_key: str | None = Form(None),
+    delivery_client_id: str | None = Form(None),
+    delivery_customer_id: str | None = Form(None),
+    delivery_webhook_secret: str | None = Form(None),
+    driver_notify_whatsapp: bool = Form(True),
     whatsapp_business_number: str | None = Form(None),
     cash_enabled: bool = Form(False),
     card_at_door_enabled: bool = Form(False),
     paypal_enabled: bool = Form(False),
     stripe_enabled: bool = Form(False),
     stripe_account_id: str | None = Form(None),
+    payment_provider: str = Form("CASH"),
+    paypal_client_id: str | None = Form(None),
+    paypal_client_secret: str | None = Form(None),
+    paypal_sandbox_enabled: bool = Form(True),
     sells_alcohol: bool = Form(False),
     minimum_order_cents: int = Form(0),
     delivery_fee_cents: int = Form(0),
     vat_rate_percent: float = Form(19.0),
+    feature_flags: str | None = Form(None),
+    ui_theme: str | None = Form(None),
     tenant_id: str = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_db),
 ):
-    res = await db.execute(select(TenantSettings).where(TenantSettings.tenant_id == tenant_id))
-    settings_obj = res.scalar_one_or_none()
-    if not settings_obj:
-        settings_obj = TenantSettings(tenant_id=tenant_id)
-        db.add(settings_obj)
+    settings_obj = await get_or_create_tenant_settings(db, tenant_id)
+    if settings_obj.feature_flags and settings_obj.feature_flags.get("settings_access") is False:
+        raise HTTPException(status_code=403, detail="Settings access disabled for this tenant.")
     settings_obj.opening_hours = opening_hours
     settings_obj.payment_methods = payment_methods
     settings_obj.address_imprint = address_imprint
     settings_obj.ai_persona_instructions = ai_persona_instructions
     settings_obj.locale = locale or "de"
+    normalized_reply_mode = (reply_mode or "TEXT").upper()
+    if normalized_reply_mode not in {"TEXT", "VOICE", "BOTH"}:
+        normalized_reply_mode = "TEXT"
+    settings_obj.reply_mode = normalized_reply_mode
+    if voice_config:
+        try:
+            settings_obj.voice_config = json.loads(voice_config)
+        except Exception:
+            settings_obj.voice_config = settings_obj.voice_config or {}
+    normalized_appointment_mode = (appointment_mode or "NONE").upper()
+    if normalized_appointment_mode not in {"NONE", "LINK", "REQUEST", "INSTANT"}:
+        normalized_appointment_mode = "NONE"
+    settings_obj.appointment_mode = normalized_appointment_mode
+    settings_obj.appointment_provider_url = appointment_provider_url
+    try:
+        settings_obj.appointment_slot_minutes = max(15, int(appointment_slot_minutes or 90))
+    except Exception:
+        settings_obj.appointment_slot_minutes = 90
+    try:
+        settings_obj.appointment_capacity = max(0, int(appointment_capacity or 0))
+    except Exception:
+        settings_obj.appointment_capacity = 0
+    try:
+        settings_obj.appointment_grace_minutes = max(0, int(appointment_grace_minutes or 30))
+    except Exception:
+        settings_obj.appointment_grace_minutes = 30
+    settings_obj.appointment_notify_phone = appointment_notify_phone
+    settings_obj.handover_notify_phone = handover_notify_phone
+    try:
+        settings_obj.handover_timeout_minutes = max(0, int(handover_timeout_minutes or 60))
+    except Exception:
+        settings_obj.handover_timeout_minutes = 60
+    normalized_delivery_provider = (delivery_provider or "NONE").upper()
+    if normalized_delivery_provider not in {"NONE", "UBER", "WOLT"}:
+        normalized_delivery_provider = "NONE"
+    settings_obj.delivery_provider = normalized_delivery_provider
+    settings_obj.delivery_api_key = delivery_api_key
+    settings_obj.delivery_client_id = delivery_client_id
+    settings_obj.delivery_customer_id = delivery_customer_id
+    settings_obj.delivery_webhook_secret = delivery_webhook_secret
+    settings_obj.driver_notify_whatsapp = bool(driver_notify_whatsapp)
     settings_obj.whatsapp_business_number = whatsapp_business_number
     settings_obj.minimum_order_cents = max(0, int(minimum_order_cents or 0))
     settings_obj.delivery_fee_cents = max(0, int(delivery_fee_cents or 0))
@@ -228,14 +320,31 @@ async def update_settings(
         settings_obj.vat_rate_percent = float(vat_rate_percent)
     except Exception:
         settings_obj.vat_rate_percent = 19.0
+    normalized_payment_provider = (payment_provider or "CASH").upper()
+    if normalized_payment_provider not in {"CASH", "STRIPE", "PAYPAL"}:
+        normalized_payment_provider = "CASH"
     settings_obj.payment_config = {
         "cash_enabled": cash_enabled,
         "card_at_door_enabled": card_at_door_enabled,
         "paypal_enabled": paypal_enabled,
         "stripe_enabled": stripe_enabled,
+        "payment_provider": normalized_payment_provider,
         "stripe_account_id": stripe_account_id,
+        "paypal_client_id": paypal_client_id,
+        "paypal_client_secret": paypal_client_secret,
+        "paypal_sandbox_enabled": bool(paypal_sandbox_enabled),
         "sells_alcohol": sells_alcohol,
     }
+    if feature_flags:
+        try:
+            settings_obj.feature_flags = json.loads(feature_flags)
+        except Exception:
+            settings_obj.feature_flags = settings_obj.feature_flags or {}
+    if ui_theme:
+        try:
+            settings_obj.ui_theme = json.loads(ui_theme)
+        except Exception:
+            settings_obj.ui_theme = settings_obj.ui_theme or {}
     await db.commit()
     await db.refresh(settings_obj)
     return {"status": "updated"}
@@ -246,6 +355,7 @@ async def list_modifiers(
     tenant_id: str = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_db),
 ):
+    await _ensure_menu_enabled(db, tenant_id)
     res = await db.execute(select(MenuModifier).where(MenuModifier.tenant_id == tenant_id))
     mods = res.scalars().all()
     return [
@@ -262,6 +372,7 @@ async def create_modifier(
     tenant_id: str = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_db),
 ):
+    await _ensure_menu_enabled(db, tenant_id)
     mod = MenuModifier(tenant_id=tenant_id, name=name, price_delta_cents=price_delta_cents, category=category)
     db.add(mod)
     await db.commit()

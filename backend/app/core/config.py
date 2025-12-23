@@ -38,6 +38,12 @@ class Settings(BaseSettings):
     # AI
     OPENAI_API_KEY: str
 
+    # Voice AI (ElevenLabs)
+    ELEVENLABS_API_KEY: str | None = None
+    ELEVENLABS_API_BASE_URL: str = "https://api.elevenlabs.io"
+    ELEVENLABS_WEBHOOK_TOKEN: str | None = None
+    PUBLIC_API_BASE_URL: str | None = None
+
     class Config:
         env_file = ".env"
         extra = "ignore"

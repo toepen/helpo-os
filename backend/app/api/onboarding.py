@@ -11,8 +11,9 @@ from app.api.deps import get_current_tenant_id
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.tenant_settings import get_tenant_settings
 from app.core.security import verify_firebase_token
-from app.domain.models import Tenant, TenantSettings, User, UserRole, BusinessType
+from app.domain.models import Tenant, TenantSettings, User, UserRole, BusinessType, WhatsappTemplate
 from app.domain.schemas import TenantRegistration, UserRegistrationResponse
 
 try:
@@ -85,10 +86,20 @@ def _encode_upload_to_base64_list(file: UploadFile) -> List[str]:
 
 
 @router.post("/parse-menu-image")
-async def parse_menu_image(file: UploadFile = File(...), tenant_id: str = Depends(get_current_tenant_id)):
+async def parse_menu_image(
+    file: UploadFile = File(...),
+    tenant_id: str = Depends(get_current_tenant_id),
+    db: AsyncSession = Depends(get_db),
+):
     """
     Takes a photo/PDF of a menu, returns structured JSON for review (draft).
     """
+    tenant_settings = await get_tenant_settings(db, tenant_id)
+    if tenant_settings and tenant_settings.feature_flags:
+        if tenant_settings.feature_flags.get("menu_manage") is False:
+            raise HTTPException(status_code=403, detail="Menu management disabled for this tenant.")
+        if tenant_settings.feature_flags.get("menu_upload_csv") is False:
+            raise HTTPException(status_code=403, detail="Menu import disabled for this tenant.")
     base64_images = _encode_upload_to_base64_list(file)
 
     llm = ChatOpenAI(model="gpt-4o", max_tokens=4096)
@@ -167,6 +178,75 @@ async def register_tenant(
             ai_persona_instructions=persona,
         )
     )
+
+    default_templates = [
+        WhatsappTemplate(
+            tenant_id=payload.slug,
+            name="order_created_default",
+            locale="de",
+            event_type="CREATED",
+            header_text="Bestellung erhalten",
+            body_text="Bestellung: {order_code}\nArtikel: {items}\nGesamt: {total}",
+            footer_text="Wir haben deine Bestellung erhalten und legen gleich los.",
+            header_vars=[],
+            body_vars=[],
+            footer_vars=[],
+            is_active=True,
+        ),
+        WhatsappTemplate(
+            tenant_id=payload.slug,
+            name="order_cooking_default",
+            locale="de",
+            event_type="COOKING",
+            header_text="Zubereitung gestartet",
+            body_text="Bestellung: {order_code}",
+            footer_text="Dein Essen wird gerade zubereitet.",
+            header_vars=[],
+            body_vars=[],
+            footer_vars=[],
+            is_active=True,
+        ),
+        WhatsappTemplate(
+            tenant_id=payload.slug,
+            name="order_ready_default",
+            locale="de",
+            event_type="READY",
+            header_text="Bereit zur Abholung",
+            body_text="Bestellung: {order_code}",
+            footer_text="Dein Essen ist abholbereit.",
+            header_vars=[],
+            body_vars=[],
+            footer_vars=[],
+            is_active=True,
+        ),
+        WhatsappTemplate(
+            tenant_id=payload.slug,
+            name="order_delivered_default",
+            locale="de",
+            event_type="DELIVERED",
+            header_text="Geliefert",
+            body_text="Bestellung: {order_code}",
+            footer_text="Dein Essen wurde geliefert. Guten Appetit!",
+            header_vars=[],
+            body_vars=[],
+            footer_vars=[],
+            is_active=True,
+        ),
+        WhatsappTemplate(
+            tenant_id=payload.slug,
+            name="order_cancelled_default",
+            locale="de",
+            event_type="CANCELLED",
+            header_text="Storniert",
+            body_text="Bestellung: {order_code}",
+            footer_text="Deine Bestellung wurde storniert. Bitte melde dich bei uns.",
+            header_vars=[],
+            body_vars=[],
+            footer_vars=[],
+            is_active=True,
+        ),
+    ]
+    db.add_all(default_templates)
 
     db.add(
         User(

@@ -15,12 +15,19 @@ from app.core.database import get_db
 from app.core.invoice import generate_pdf_invoice
 from app.core.notifications import notify_order_event
 from app.core.notifications import notify_customer_message
-from app.domain.models import Order, Review, TenantSettings, ConversationMessage
+from app.core.delivery import build_delivery_provider
+from app.core.redis import get_driver_location
+from app.core.tenant_settings import get_tenant_settings
+from app.domain.models import Order, Review, Tenant, ConversationMessage
 from app.domain.schemas import OrderStatusUpdate
 from app.worker.reviews import schedule_review_request
 
 router = APIRouter()
 
+async def _ensure_orders_enabled(db: AsyncSession, tenant_id: str) -> None:
+    settings_row = await get_tenant_settings(db, tenant_id)
+    if settings_row and settings_row.feature_flags and settings_row.feature_flags.get("orders") is False:
+        raise HTTPException(status_code=403, detail="Orders module disabled for this tenant.")
 
 
 @router.get("/", status_code=status.HTTP_200_OK)
@@ -28,33 +35,59 @@ async def list_orders(
     db: AsyncSession = Depends(get_db),
     tenant_id: str = Depends(get_current_tenant_id),
 ):
+    await _ensure_orders_enabled(db, tenant_id)
     stmt = select(Order).options(selectinload(Order.items)).where(Order.tenant_id == tenant_id)
     result = await db.execute(stmt)
     orders = result.scalars().all()
-    return [
-        {
-            "id": o.id,
-            "status": o.status,
-            "payment_status": o.payment_status,
-            "total_cents": o.total_cents,
-            "order_type": o.order_type.value if hasattr(o.order_type, "value") else o.order_type,
-            "created_at": o.created_at.isoformat() if o.created_at else None,
-            "customer_name": o.customer_name,
-            "customer_phone_id": o.customer_phone_id,
-            "requested_pickup_time": o.requested_pickup_time.isoformat() if o.requested_pickup_time else None,
-            "delivery_address_json": o.delivery_address_json,
-            "invoice_url": o.invoice_url,
-            "items": [
-                {
-                    "name": item.item_name,
-                    "quantity": item.quantity,
-                    "customization": item.customization,
-                }
-                for item in (o.items or [])
-            ],
-        }
-        for o in orders
-    ]
+    cutoff = datetime.utcnow() - timedelta(hours=48)
+    live_statuses = {"ASSIGNED", "PICKED_UP"}
+    def should_hide(order: Order) -> bool:
+        if order.status in {"DONE", "DELIVERED", "CANCELLED"}:
+            return True
+        if order.created_at and order.created_at < cutoff:
+            bad_payments = {"UNPAID", "PENDING", "FAILED", "ON_HOLD"}
+            payment_status = order.payment_status.value if hasattr(order.payment_status, "value") else str(order.payment_status)
+            if payment_status in bad_payments and order.status in {"NEW", "COOKING", "READY", "ON_HOLD"}:
+                return True
+        return False
+    payload = []
+    for o in orders:
+        if should_hide(o):
+            continue
+        driver_location = None
+        if o.driver_id and o.delivery_status in live_statuses:
+            driver_location = await get_driver_location(tenant_id, o.driver_id)
+        payload.append(
+            {
+                "id": o.id,
+                "status": o.status,
+                "payment_status": o.payment_status,
+                "total_cents": o.total_cents,
+                "order_type": o.order_type.value if hasattr(o.order_type, "value") else o.order_type,
+                "created_at": o.created_at.isoformat() if o.created_at else None,
+                "customer_name": o.customer_name,
+                "customer_phone_id": o.customer_phone_id,
+                "requested_pickup_time": o.requested_pickup_time.isoformat() if o.requested_pickup_time else None,
+                "delivery_address_json": o.delivery_address_json,
+                "invoice_url": o.invoice_url,
+                "payment_method": o.payment_method,
+                "delivery_provider": o.delivery_provider,
+                "delivery_external_id": o.delivery_external_id,
+                "delivery_tracking_url": o.delivery_tracking_url,
+                "delivery_status": o.delivery_status,
+                "driver_id": o.driver_id,
+                "driver_location": driver_location,
+                "items": [
+                    {
+                        "name": item.item_name,
+                        "quantity": item.quantity,
+                        "customization": item.customization,
+                    }
+                    for item in (o.items or [])
+                ],
+            }
+        )
+    return payload
 
 
 @router.patch("/{order_id}/status", status_code=status.HTTP_200_OK)
@@ -70,11 +103,17 @@ async def update_order_status(
     """
     # 1. Fetch Order (with Tenant Check)
     # Note: In prod, ensure you filter by tenant_id to prevent IDOR attacks
+    await _ensure_orders_enabled(db, tenant_id_dep)
     result = await db.execute(select(Order).where(Order.id == order_id, Order.tenant_id == tenant_id_dep))
     order = result.scalar_one_or_none()
 
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
+
+    tenant_settings = await get_tenant_settings(db, tenant_id_dep)
+    if tenant_settings and tenant_settings.feature_flags:
+        if tenant_settings.feature_flags.get("orders_move_status") is False:
+            raise HTTPException(status_code=403, detail="Status updates are disabled for this tenant.")
 
     # 2. Update DB
     previous_status = order.status
@@ -84,8 +123,6 @@ async def update_order_status(
         try:
             ts = update_data.requested_pickup_time
             parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-            settings_row = await db.execute(select(TenantSettings).where(TenantSettings.tenant_id == tenant_id_dep))
-            tenant_settings = settings_row.scalar_one_or_none()
             tz = pytz.timezone(tenant_settings.timezone) if tenant_settings and tenant_settings.timezone else pytz.UTC
             parsed = parsed.astimezone(tz)
             now = datetime.now(tz)
@@ -225,6 +262,84 @@ async def generate_and_store_invoice(db: AsyncSession, order_id: str):
     await db.commit()
 
 
+@router.post("/{order_id}/request_driver")
+async def request_driver(
+    order_id: str,
+    db: AsyncSession = Depends(get_db),
+    tenant_id: str = Depends(get_current_tenant_id),
+):
+    """
+    Requests a delivery driver via the configured provider.
+    """
+    settings_row = await get_tenant_settings(db, tenant_id)
+    if settings_row and settings_row.feature_flags and settings_row.feature_flags.get("delivery") is False:
+        raise HTTPException(status_code=403, detail="Delivery module disabled for this tenant.")
+    await _ensure_orders_enabled(db, tenant_id)
+    result = await db.execute(
+        select(Order).options(selectinload(Order.items)).where(Order.id == order_id, Order.tenant_id == tenant_id)
+    )
+    order = result.scalar_one_or_none()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if order.order_type and getattr(order.order_type, "value", order.order_type) != "DELIVERY":
+        raise HTTPException(status_code=400, detail="Order is not a delivery")
+
+    tenant_settings = settings_row
+    if not tenant_settings:
+        raise HTTPException(status_code=400, detail="Tenant settings not found")
+
+    provider = build_delivery_provider(tenant_settings)
+    if not provider:
+        raise HTTPException(status_code=400, detail="Delivery provider not configured")
+
+    tenant = await db.get(Tenant, tenant_id)
+    if not tenant:
+        raise HTTPException(status_code=400, detail="Tenant not found")
+
+    pickup_address = " ".join(filter(None, [tenant.street, tenant.zip_code, tenant.city])) or tenant.name
+    dropoff_address = None
+    dropoff_note = None
+    if order.delivery_address_json:
+        dropoff_address = order.delivery_address_json.get("formatted") or order.delivery_address_json.get("address")
+        dropoff_note = order.delivery_address_json.get("note")
+    if not dropoff_address:
+        raise HTTPException(status_code=400, detail="Missing delivery address")
+
+    payload = await provider.create_delivery(
+        order={
+            "items": [
+                {"name": item.item_name, "quantity": item.quantity} for item in (order.items or [])
+            ]
+        },
+        pickup={"name": tenant.name, "address": pickup_address, "note": dropoff_note},
+        dropoff={
+            "name": order.customer_name or "Kunde",
+            "phone": (order.delivery_address_json or {}).get("phone"),
+            "address": dropoff_address,
+        },
+    )
+
+    order.delivery_provider = (tenant_settings.delivery_provider or "NONE").upper()
+    order.delivery_external_id = payload.get("external_id")
+    order.delivery_tracking_url = payload.get("tracking_url")
+    order.delivery_status = "REQUESTED"
+    await db.commit()
+
+    if order.customer_phone_id and order.delivery_tracking_url:
+        await notify_customer_message(
+            tenant_id=tenant_id,
+            phone=order.customer_phone_id,
+            text=f"Dein Fahrer ist unterwegs. Tracking: {order.delivery_tracking_url}",
+        )
+
+    return {
+        "status": "requested",
+        "delivery_provider": order.delivery_provider,
+        "tracking_url": order.delivery_tracking_url,
+        "external_id": order.delivery_external_id,
+    }
+
+
 @router.get("/{order_id}/history")
 async def order_history(
     order_id: str,
@@ -234,6 +349,7 @@ async def order_history(
     """
     Returns recent conversation messages for the order's customer.
     """
+    await _ensure_orders_enabled(db, tenant_id)
     order = await db.get(Order, order_id)
     if not order or order.tenant_id != tenant_id:
         raise HTTPException(status_code=404, detail="Order not found")

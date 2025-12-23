@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.api import auth, broadcasts, menu, onboarding, orders, webhooks, stripe_webhook, reports, bot_preview, shop, notifications
+from app.api import auth, broadcasts, menu, onboarding, orders, webhooks, stripe_webhook, reports, bot_preview, shop, notifications, appointments, delivery, drivers, inbox, voice, voice_tools
 from app.core.security import init_firebase_app
 from app.core.database import init_db
 from app.worker import processor
@@ -74,6 +74,12 @@ if MODE == "API":
     app.include_router(bot_preview.router, prefix="/api/bot", tags=["Bot Preview"])
     app.include_router(shop.router, prefix="/api", tags=["Shop"])
     app.include_router(notifications.router, prefix="/api", tags=["Notifications"])
+    app.include_router(appointments.router, prefix="/api", tags=["Appointments"])
+    app.include_router(delivery.router, prefix="/api", tags=["Delivery"])
+    app.include_router(drivers.router, prefix="/api", tags=["Drivers"])
+    app.include_router(inbox.router, prefix="/api", tags=["Inbox"])
+    app.include_router(voice.router, prefix="/api", tags=["Voice"])
+    app.include_router(voice_tools.router, prefix="/webhooks/elevenlabs", tags=["ElevenLabs Tools"])
 elif MODE == "WORKER":
     app.include_router(processor.router, prefix="/worker", tags=["Worker"])
 else:
@@ -82,6 +88,12 @@ else:
     app.include_router(processor.router)
     app.include_router(shop.router, prefix="/api", tags=["Shop"])
     app.include_router(notifications.router, prefix="/api", tags=["Notifications"])
+    app.include_router(appointments.router, prefix="/api", tags=["Appointments"])
+    app.include_router(delivery.router, prefix="/api", tags=["Delivery"])
+    app.include_router(drivers.router, prefix="/api", tags=["Drivers"])
+    app.include_router(inbox.router, prefix="/api", tags=["Inbox"])
+    app.include_router(voice.router, prefix="/api", tags=["Voice"])
+    app.include_router(voice_tools.router, prefix="/webhooks/elevenlabs", tags=["ElevenLabs Tools"])
 
 
 @app.get("/health")

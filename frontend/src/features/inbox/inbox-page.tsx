@@ -1,0 +1,344 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Bot, Mail, MessageCircle, User } from "lucide-react";
+import { api } from "@/lib/api";
+import { PageToolbar } from "@/components/layout/page-toolbar";
+import { cn } from "@/lib/utils";
+
+type InboxConversation = {
+  id: string;
+  channel: string;
+  external_id: string;
+  display_name?: string | null;
+  mode: "AI" | "HUMAN";
+  last_message_at?: string | null;
+  last_message?: { content?: string | null; sender_type?: string | null; created_at?: string | null };
+};
+
+type InboxMessage = {
+  id: number;
+  content: string;
+  sender_type?: string | null;
+  direction?: string | null;
+  created_at: string;
+};
+
+export const InboxPage = () => {
+  const [conversations, setConversations] = useState<InboxConversation[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<InboxMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [isSending, setIsSending] = useState(false);
+  const [filter, setFilter] = useState<"all" | "attention" | "human" | "new">("all");
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  const activeConversation = useMemo(
+    () => conversations.find((c) => c.id === activeId) || null,
+    [conversations, activeId],
+  );
+
+  const loadConversations = async () => {
+    const res = await api.get("/api/inbox/conversations");
+    const list = res.data.conversations || [];
+    setConversations(list);
+    if (!activeId && list.length) {
+      setActiveId(list[0].id);
+    }
+  };
+
+  const loadMessages = async (conversationId: string) => {
+    const res = await api.get(`/api/inbox/conversations/${conversationId}/messages`);
+    setMessages(res.data.messages || []);
+  };
+
+  useEffect(() => {
+    loadConversations();
+  }, []);
+
+  useEffect(() => {
+    if (!activeId) return;
+    loadMessages(activeId);
+  }, [activeId]);
+
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent).detail;
+      if (!detail) return;
+      if (detail.type === "message.new") {
+        setConversations((prev) => {
+          const existing = prev.find((c) => c.id === detail.conversation_id);
+          const last_message = detail.message
+            ? {
+                content: detail.message.content,
+                sender_type: detail.message.sender_type,
+                created_at: detail.message.created_at,
+              }
+            : undefined;
+          if (!existing) {
+            return [
+              {
+                id: detail.conversation_id,
+                channel: detail.channel,
+                external_id: detail.external_id,
+                display_name: detail.message?.display_name ?? null,
+                mode: "AI",
+                last_message_at: detail.message?.created_at ?? null,
+                last_message,
+              },
+              ...prev,
+            ];
+          }
+          return prev.map((item) =>
+            item.id === detail.conversation_id
+              ? { ...item, last_message, last_message_at: detail.message?.created_at ?? item.last_message_at }
+              : item,
+          );
+        });
+        if (detail.conversation_id === activeId && detail.message) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: Date.now(),
+              content: detail.message.content || "",
+              sender_type: detail.message.sender_type,
+              direction: detail.message.direction,
+              created_at: detail.message.created_at,
+            },
+          ]);
+        }
+      }
+      if (detail.type === "conversation.mode") {
+        setConversations((prev) =>
+          prev.map((item) =>
+            item.id === detail.conversation_id ? { ...item, mode: detail.mode } : item,
+          ),
+        );
+      }
+    };
+    window.addEventListener("inbox:event", handler as EventListener);
+    return () => window.removeEventListener("inbox:event", handler as EventListener);
+  }, [activeId]);
+
+  useEffect(() => {
+    if (!scrollRef.current) return;
+    scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  }, [messages]);
+
+  const toggleMode = async () => {
+    if (!activeConversation) return;
+    const next = activeConversation.mode === "AI" ? "HUMAN" : "AI";
+    await api.post(`/api/inbox/conversations/${activeConversation.id}/mode`, { mode: next });
+    setConversations((prev) =>
+      prev.map((c) => (c.id === activeConversation.id ? { ...c, mode: next } : c)),
+    );
+  };
+
+  const sendMessage = async () => {
+    if (!activeConversation || !input.trim()) return;
+    setIsSending(true);
+    try {
+      await api.post(`/api/inbox/conversations/${activeConversation.id}/send`, { text: input.trim() });
+      setInput("");
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  const counts = useMemo(() => {
+    const attention = conversations.filter(
+      (c) => c.mode === "HUMAN" || c.last_message?.sender_type === "USER",
+    ).length;
+    const human = conversations.filter((c) => c.mode === "HUMAN").length;
+    const fresh = conversations.filter((c) => c.last_message?.sender_type === "USER").length;
+    return { attention, human, fresh, total: conversations.length };
+  }, [conversations]);
+
+  const filtered = useMemo(() => {
+    if (filter === "attention") {
+      return conversations.filter(
+        (c) => c.mode === "HUMAN" || c.last_message?.sender_type === "USER",
+      );
+    }
+    if (filter === "human") {
+      return conversations.filter((c) => c.mode === "HUMAN");
+    }
+    if (filter === "new") {
+      return conversations.filter((c) => c.last_message?.sender_type === "USER");
+    }
+    return conversations;
+  }, [conversations, filter]);
+
+  return (
+    <div className="space-y-4">
+      <PageToolbar title="Posteingang" subtitle="Alle Gespräche und Handover auf einen Blick." />
+      <div className="flex min-h-[70vh] gap-4">
+        <aside className="w-80 shrink-0 rounded-2xl bg-white shadow-sm p-3">
+        <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-slate-700">
+          <MessageCircle className="h-4 w-4" /> Posteingang
+        </div>
+        <div className="mb-3 flex flex-wrap gap-2 text-xs">
+          <button
+            type="button"
+            onClick={() => setFilter("all")}
+            className={cn(
+              "rounded-full border px-3 py-1",
+              filter === "all"
+                ? "border-[color:var(--accent-600)] bg-[color:var(--accent-50)] text-[color:var(--accent-600)]"
+                : "border-slate-200 text-slate-600",
+            )}
+          >
+            <span className="inline-flex items-center gap-2">
+              <Mail className="h-4 w-4" />
+              Alle ({counts.total})
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setFilter("attention")}
+            className={cn(
+              "rounded-full border px-3 py-1",
+              filter === "attention"
+                ? "border-[color:var(--accent-600)] bg-[color:var(--accent-50)] text-[color:var(--accent-600)]"
+                : "border-slate-200 text-slate-600",
+            )}
+          >
+            <span className="inline-flex items-center gap-2">
+              <MessageCircle className="h-4 w-4" />
+              Bedarf ({counts.attention})
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setFilter("human")}
+            className={cn(
+              "rounded-full border px-3 py-1",
+              filter === "human"
+                ? "border-[color:var(--accent-600)] bg-[color:var(--accent-50)] text-[color:var(--accent-600)]"
+                : "border-slate-200 text-slate-600",
+            )}
+          >
+            <span className="inline-flex items-center gap-2">
+              <User className="h-4 w-4" />
+              Mensch ({counts.human})
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setFilter("new")}
+            className={cn(
+              "rounded-full border px-3 py-1",
+              filter === "new"
+                ? "border-[color:var(--accent-600)] bg-[color:var(--accent-50)] text-[color:var(--accent-600)]"
+                : "border-slate-200 text-slate-600",
+            )}
+          >
+            <span className="inline-flex items-center gap-2">
+              <Bot className="h-4 w-4" />
+              Neu ({counts.fresh})
+            </span>
+          </button>
+        </div>
+        <div className="space-y-2">
+          {filtered.map((item) => {
+            const active = item.id === activeId;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveId(item.id)}
+                className={cn(
+                  "w-full rounded-xl border px-3 py-2 text-left transition",
+                  active
+                    ? "border-slate-900 bg-slate-900 text-white"
+                    : "border-slate-200 bg-white text-slate-700 hover:border-slate-300",
+                )}
+              >
+                <div className="flex items-center justify-between text-sm font-semibold">
+                  <span>{item.display_name || item.external_id}</span>
+                  <span
+                    className={cn(
+                      "rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase",
+                      item.mode === "HUMAN" ? "bg-rose-100 text-rose-700" : "bg-emerald-100 text-emerald-700",
+                    )}
+                  >
+                    {item.mode}
+                  </span>
+                </div>
+                <div className="mt-1 text-xs opacity-80 line-clamp-2">
+                  {item.last_message?.content || "Keine Nachrichten"}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </aside>
+
+        <section className="flex flex-1 flex-col rounded-2xl bg-white shadow-sm">
+        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+          <div>
+            <div className="text-sm font-semibold text-slate-800">
+              {activeConversation?.display_name || activeConversation?.external_id || "Konversation"}
+            </div>
+            <div className="text-xs text-slate-500">{activeConversation?.channel || "WHATSAPP"}</div>
+          </div>
+          <button
+            type="button"
+            onClick={toggleMode}
+            className={cn(
+              "flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold",
+              activeConversation?.mode === "HUMAN"
+                ? "bg-rose-600 text-white"
+                : "bg-emerald-600 text-white",
+            )}
+          >
+            {activeConversation?.mode === "HUMAN" ? <User className="h-3 w-3" /> : <Bot className="h-3 w-3" />}
+            {activeConversation?.mode === "HUMAN" ? "Mensch aktiv" : "KI aktiv"}
+          </button>
+        </div>
+
+        <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto bg-slate-50 px-4 py-3">
+          {messages.map((msg) => {
+            const isUser = msg.sender_type === "USER";
+            return (
+              <div key={msg.id} className={cn("flex", isUser ? "justify-start" : "justify-end")}>
+                <div
+                  className={cn(
+                    "max-w-[70%] rounded-2xl px-3 py-2 text-sm shadow-sm",
+                    isUser ? "bg-white text-slate-900" : "bg-emerald-600 text-white",
+                  )}
+                >
+                  <div>{msg.content}</div>
+                  <div className="mt-1 text-[10px] opacity-70">
+                    {new Date(msg.created_at).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="border-t border-slate-200 px-4 py-3">
+          <div className="flex gap-2">
+            <input
+              value={input}
+              onChange={(event) => setInput(event.target.value)}
+              placeholder="Antwort schreiben..."
+              className="flex-1 rounded-full border border-slate-200 px-4 py-2 text-sm outline-none focus:border-slate-400"
+              onKeyDown={(event) => {
+                if (event.key === "Enter") sendMessage();
+              }}
+            />
+            <button
+              type="button"
+              onClick={sendMessage}
+              disabled={isSending || !input.trim()}
+              className="rounded-full bg-slate-900 px-5 text-sm font-semibold text-white disabled:opacity-50"
+            >
+              Senden
+            </button>
+          </div>
+        </div>
+        </section>
+      </div>
+    </div>
+  );
+};

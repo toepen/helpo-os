@@ -80,7 +80,7 @@ export const OnboardingPage = () => {
                     onClick={() => setValue("business_type", type.id)}
                     className={`border rounded-lg p-3 flex flex-col items-center gap-2 transition-all ${
                       selectedType === type.id
-                        ? "border-blue-500 bg-blue-50 text-blue-700"
+                        ? "border-[color:var(--accent-500)] bg-[color:var(--accent-50)] text-[color:var(--accent-700)]"
                         : "border-slate-200 hover:border-slate-300"
                     }`}
                   >

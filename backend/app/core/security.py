@@ -82,3 +82,13 @@ async def verify_firebase_token(creds: HTTPAuthorizationCredentials = Security(s
     except Exception:
         logging.getLogger("app").warning("Firebase token verification failed", exc_info=True)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid authentication credentials")
+
+
+async def verify_firebase_token_string(token: str):
+    if auth is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Auth not configured")
+    try:
+        return auth.verify_id_token(token)
+    except Exception:
+        logging.getLogger("app").warning("Firebase token verification failed", exc_info=True)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid authentication credentials")

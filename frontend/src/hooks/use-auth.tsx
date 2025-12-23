@@ -17,7 +17,9 @@ type User = {
   email: string;
   uid: string;
   tenantId?: string;
+  tenantName?: string | null;
   role?: string;
+  businessType?: string | null;
 };
 
 type AuthContextValue = {
@@ -60,7 +62,14 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       // Try to resolve tenant mapping from backend
       const resp = await api.get("/api/auth/me");
       const data = resp.data;
-      const enriched: User = { email: fbUser.email || "", uid: fbUser.uid, tenantId: data.tenant_id, role: data.role };
+      const enriched: User = {
+        email: fbUser.email || "",
+        uid: fbUser.uid,
+        tenantId: data.tenant_id,
+        tenantName: data.tenant_name ?? null,
+        role: data.role,
+        businessType: data.business_type ?? null,
+      };
       setUser(enriched);
       setNeedsOnboarding(false);
       localStorage.setItem("auth_user", JSON.stringify(enriched));

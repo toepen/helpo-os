@@ -18,6 +18,7 @@ from app.agent.tools import (
     get_tenant,
     get_tenant_settings,
     get_top_sellers,
+    get_menu_signature,
     hash_phone,
     lookup_item_details,
     find_menu_item,
@@ -30,7 +31,10 @@ from app.agent.tools import (
 )
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
+from app.core.order_utils import ensure_order_code
 from app.core.payment import create_payment_link
+from app.core.semantic_cache import get_semantic_cache, store_semantic_cache
+from app.core.appointments import build_appointment_owner_request_message, get_appointment_copy
 from app.core.whatsapp_utils import (
     request_live_location,
     send_document_message,
@@ -38,7 +42,7 @@ from app.core.whatsapp_utils import (
     send_interactive_message,
     send_whatsapp_message,
 )
-from app.domain.models import MenuItem, OrderType, PaymentStatus
+from app.domain.models import MenuItem, OrderType, PaymentStatus, BusinessType, Appointment
 
 
 class AgentState(TypedDict, total=False):
@@ -67,6 +71,7 @@ class AgentState(TypedDict, total=False):
     extracted_entities: dict | None
     detected_locale: str | None
     pending_reorder: dict | None
+    pending_appointment: dict | None
     state_loaded_from_cache: bool | None
 
 
@@ -77,17 +82,34 @@ def _test_flags(state: AgentState) -> dict:
     }
 
 
+def _should_use_semantic_cache(state: AgentState, intent: str, text: str) -> bool:
+    if intent not in {"greeting", "smalltalk", "faq", "ask_menu", "appointment", "other"}:
+        return False
+    if state.get("order_cart") or state.get("pending_cart") or state.get("pending_change") or state.get("pending_reorder"):
+        return False
+    if state.get("next_step") or state.get("waiting_for_location") or state.get("checkout_confirmed"):
+        return False
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return False
+    if "?" in cleaned:
+        return False
+    if len(cleaned.split()) > 4:
+        return False
+    return True
+
+
 def _is_pdf(url: str) -> bool:
     return url.lower().split("?")[0].endswith(".pdf")
 
 
-async def _send_menu_preview(state: AgentState, tenant_id: str):
+async def _send_menu_preview(state: AgentState, tenant_id: str, *, link_only: bool = False):
     tenant = await get_tenant(tenant_id)
     menu_url = getattr(tenant, "menu_image_url", None) if tenant else None
     if settings.SHOP_BASE_URL:
         base = settings.SHOP_BASE_URL.rstrip("/")
         if not base.startswith("http://") and not base.startswith("https://"):
-            base = f"https://{base}"
+            base = f"http://{base}" if base.startswith("localhost") else f"https://{base}"
         link = f"{base}/s/{tenant_id}?phone={state.get('customer_phone')}"
         await send_whatsapp_message(
             state["customer_phone"],
@@ -95,6 +117,8 @@ async def _send_menu_preview(state: AgentState, tenant_id: str):
             tenant_id,
             **_test_flags(state),
         )
+        if link_only:
+            return
     if menu_url:
         if _is_pdf(menu_url):
             await send_document_message(
@@ -373,6 +397,36 @@ async def _parse_quantity_with_llm(text: str) -> Optional[int]:
     return None
 
 
+async def _extract_appointment_details(text: str) -> dict:
+    if not (text or "").strip():
+        return {}
+
+    class AppointmentDetails(BaseModel):
+        party_size: Optional[int] = Field(default=None, ge=1)
+        start_time: Optional[str] = Field(default=None, description="ISO 8601 datetime string")
+        customer_name: Optional[str] = None
+        notes: Optional[str] = None
+
+    llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+    extractor = llm.with_structured_output(AppointmentDetails)
+    today = datetime.now().strftime("%Y-%m-%d")
+    result = await extractor.ainvoke(
+        [
+            HumanMessage(
+                content=(
+                    "Extrahiere Reservierungsdaten aus der Nachricht. "
+                    "Gib start_time als ISO-8601 Datum+Uhrzeit zurück. "
+                    f"Heute ist {today}. Wenn nur eine Uhrzeit erwähnt wird, nutze das heutige Datum. "
+                    "Wenn kein Datum/Uhrzeit erkennbar ist, gib null zurück."
+                )
+            ),
+            HumanMessage(content=text),
+        ]
+    )
+    data = result.model_dump(exclude_none=True)
+    return data
+
+
 async def _classify_intent_and_entities(text: str):
     class IntentItem(BaseModel):
         name: str
@@ -381,7 +435,7 @@ async def _classify_intent_and_entities(text: str):
 
     class IntentResult(BaseModel):
         intent: str = Field(
-            description="One of: greeting, order, modify_order, ask_menu, faq, payment, smalltalk, other"
+            description="One of: greeting, order, modify_order, ask_menu, appointment, faq, payment, smalltalk, other"
         )
         language: Optional[str] = Field(default=None, description="ISO language code like de, en, tr")
         order_type: Optional[str] = Field(default=None, description="delivery or pickup if mentioned")
@@ -389,6 +443,8 @@ async def _classify_intent_and_entities(text: str):
         address: Optional[str] = None
         customer_name: Optional[str] = None
         payment_method: Optional[str] = None
+        appointment_time: Optional[str] = None
+        party_size: Optional[int] = Field(default=None, ge=1)
 
     if not (text or "").strip():
         return None
@@ -403,6 +459,7 @@ async def _classify_intent_and_entities(text: str):
                 content=(
                     "Klassifiziere die Nutzerabsicht und extrahiere Entitäten. "
                     "Gib intent aus der Liste zurück und fülle items, address, order_type, payment_method falls erkennbar. "
+                    "Für Termine/Reservierungen extrahiere appointment_time (als Text) und party_size wenn vorhanden. "
                     "Erkenne außerdem die Sprache und gib language als ISO-Code (z. B. de, en, tr)."
                 )
             ),
@@ -497,6 +554,7 @@ async def finalize_order_state(state: AgentState):
                 )
                 db.add(oi)
             await db.commit()
+            await ensure_order_code(tenant_id, order_id)
             try:
                 summary = {
                     "order_id": order_id,
@@ -544,8 +602,21 @@ async def node_classify(state: AgentState):
         return {}
 
     data = result.model_dump(exclude_none=True)
+    lowered_text = str(text or "").lower()
+    opening_keywords = [
+        "habt ihr heute auf",
+        "habt ihr auf",
+        "geöffnet",
+        "geoeffnet",
+        "öffnungszeiten",
+        "oeffnungszeiten",
+        "offen",
+        "wann habt ihr",
+    ]
+    if any(k in lowered_text for k in opening_keywords):
+        data["intent"] = "faq"
     updates: dict = {
-        "detected_intent": result.intent,
+        "detected_intent": data.get("intent", result.intent),
         "extracted_entities": data,
     }
     if data.get("language"):
@@ -561,17 +632,6 @@ async def node_classify(state: AgentState):
     if data.get("customer_name") and not state.get("customer_name"):
         updates["customer_name"] = data["customer_name"]
 
-    if data.get("items") and not state.get("order_cart"):
-        updates["order_cart"] = [
-            {
-                "name": item.get("name"),
-                "quantity": item.get("quantity") or 1,
-                "customization": item.get("customization"),
-            }
-            for item in data["items"]
-            if item.get("name")
-        ]
-
     return updates
 
 
@@ -581,6 +641,256 @@ async def node_agent(state: AgentState):
     """
     tenant_id = state["tenant_id"]
     last_msg_content = state["messages"][-1].content if state["messages"] else ""
+    last_ai_content = ""
+    for msg in reversed(state.get("messages") or []):
+        if isinstance(msg, AIMessage):
+            last_ai_content = msg.content or ""
+            break
+    detected_intent = (state.get("detected_intent") or "").lower()
+    affirmative = str(last_msg_content).strip().lower() in {
+        "ja",
+        "yes",
+        "ok",
+        "okay",
+        "klar",
+        "bitte",
+        "gern",
+        "gerne",
+    }
+    menu_keywords = ["menü", "menu", "speisekarte", "karte"]
+    menu_requested = any(k in str(last_msg_content).lower() for k in menu_keywords)
+    appointment_text = str(last_msg_content).lower()
+    appointment_requested = bool(
+        re.search(r"\\b(reservier|tisch|termin|fahrstund|buch|book)\\w*\\b", appointment_text)
+    )
+    greeting_only = (
+        detected_intent in {"greeting", "smalltalk"}
+        and "?" not in str(last_msg_content)
+        and len(str(last_msg_content).split()) <= 3
+    )
+    web_ordering_only = True
+
+    if detected_intent == "appointment" or appointment_requested or state.get("pending_appointment"):
+        settings_row = await get_tenant_settings(tenant_id)
+        if settings_row and settings_row.feature_flags and settings_row.feature_flags.get("appointments") is False:
+            await send_whatsapp_message(
+                state["customer_phone"],
+                "Reservierungen sind aktuell nicht verfügbar.",
+                tenant_id,
+                **_test_flags(state),
+            )
+            return {"messages": [], "pending_appointment": None}
+        if settings_row and settings_row.appointment_mode == "LINK" and settings_row.appointment_provider_url:
+            tenant = await get_tenant(tenant_id)
+            copy = get_appointment_copy(getattr(tenant, "business_type", None) if tenant else None)
+            await send_whatsapp_message(
+                state["customer_phone"],
+                f"{copy['intro']}\n{settings_row.appointment_provider_url}",
+                tenant_id,
+                **_test_flags(state),
+            )
+            return {"messages": [], "pending_appointment": None}
+        if settings_row and settings_row.appointment_mode == "INSTANT":
+            tenant = await get_tenant(tenant_id)
+            copy = get_appointment_copy(getattr(tenant, "business_type", None) if tenant else None)
+            if settings.SHOP_BASE_URL:
+                base = settings.SHOP_BASE_URL.rstrip("/")
+                if not base.startswith("http://") and not base.startswith("https://"):
+                    base = f"http://{base}" if base.startswith("localhost") else f"https://{base}"
+                link = f"{base}/s/{tenant_id}?phone={state.get('customer_phone')}&book=1"
+                await send_whatsapp_message(
+                    state["customer_phone"],
+                    f"{copy['intro']}\n{link}",
+                    tenant_id,
+                    **_test_flags(state),
+                )
+                return {"messages": [], "pending_appointment": None}
+            await send_whatsapp_message(
+                state["customer_phone"],
+                "Bitte nutze unsere Webseite für Terminbuchungen.",
+                tenant_id,
+                **_test_flags(state),
+            )
+            return {"messages": [], "pending_appointment": None}
+        if not settings_row or settings_row.appointment_mode == "NONE":
+            await send_whatsapp_message(
+                state["customer_phone"],
+                "Reservierungen sind aktuell nicht verfügbar. Bitte melde dich telefonisch.",
+                tenant_id,
+                **_test_flags(state),
+            )
+            return {"messages": [], "pending_appointment": None}
+        if settings_row and settings_row.appointment_mode == "REQUEST":
+            tenant = await get_tenant(tenant_id)
+            copy = get_appointment_copy(getattr(tenant, "business_type", None) if tenant else None)
+            pending = state.get("pending_appointment") or {}
+            extracted = await _extract_appointment_details(str(last_msg_content))
+            if extracted.get("party_size") and not pending.get("party_size"):
+                pending["party_size"] = extracted["party_size"]
+            if extracted.get("customer_name") and not pending.get("customer_name"):
+                pending["customer_name"] = extracted["customer_name"]
+            if extracted.get("start_time") and not pending.get("start_time"):
+                pending["start_time"] = extracted["start_time"]
+            if not pending.get("notes") and last_msg_content:
+                pending["notes"] = str(last_msg_content).strip()
+
+            needs_party = getattr(tenant, "business_type", BusinessType.GASTRONOMY) == BusinessType.GASTRONOMY
+            if needs_party and not pending.get("party_size"):
+                await send_whatsapp_message(
+                    state["customer_phone"],
+                    "Für wie viele Personen möchtest du reservieren?",
+                    tenant_id,
+                    **_test_flags(state),
+                )
+                return {"messages": [], "pending_appointment": pending}
+            if not pending.get("start_time"):
+                await send_whatsapp_message(
+                    state["customer_phone"],
+                    f"Für wann möchtest du die {copy['label']}?",
+                    tenant_id,
+                    **_test_flags(state),
+                )
+                return {"messages": [], "pending_appointment": pending}
+
+            start_time = None
+            try:
+                start_time = datetime.fromisoformat(str(pending.get("start_time")))
+            except Exception:
+                start_time = None
+            if not start_time:
+                await send_whatsapp_message(
+                    state["customer_phone"],
+                    f"Ich brauche noch Datum und Uhrzeit für die {copy['label']}.",
+                    tenant_id,
+                    **_test_flags(state),
+                )
+                return {"messages": [], "pending_appointment": pending}
+
+            try:
+                async with AsyncSessionLocal() as db:
+                    appointment = Appointment(
+                        id=f"appt_{uuid4().hex[:12]}",
+                        tenant_id=tenant_id,
+                        customer_name=pending.get("customer_name"),
+                        customer_phone=state["customer_phone"],
+                        customer_phone_id=None,
+                        party_size=pending.get("party_size"),
+                        start_time=start_time,
+                        duration_minutes=settings_row.appointment_slot_minutes or 90,
+                        status="PENDING",
+                        notes=pending.get("notes"),
+                        source="SIMULATOR" if state.get("is_test_mode") else "WHATSAPP",
+                    )
+                    db.add(appointment)
+                    await db.commit()
+                    await db.refresh(appointment)
+                    if not state.get("is_test_mode") and settings_row.appointment_notify_phone:
+                        owner_text = build_appointment_owner_request_message(
+                            copy["label"],
+                            start_time=appointment.start_time,
+                            party_size=appointment.party_size,
+                            customer_name=appointment.customer_name,
+                            customer_phone=appointment.customer_phone,
+                            notes=appointment.notes,
+                        )
+                        await send_interactive_message(
+                            to=settings_row.appointment_notify_phone,
+                            body_text=owner_text,
+                            buttons=[
+                                {"id": f"appt_confirm:{appointment.id}", "title": "Bestätigen"},
+                                {"id": f"appt_decline:{appointment.id}", "title": "Ablehnen"},
+                            ],
+                            phone_id=settings.WHATSAPP_PHONE_ID,
+                        )
+                await send_whatsapp_message(
+                    state["customer_phone"],
+                    f"✅ Anfrage erhalten! Wir melden uns gleich zur {copy['label']}.",
+                    tenant_id,
+                    **_test_flags(state),
+                )
+            except Exception:
+                await send_whatsapp_message(
+                    state["customer_phone"],
+                    "Es gab ein Problem beim Speichern der Anfrage. Bitte versuche es erneut.",
+                    tenant_id,
+                    **_test_flags(state),
+                )
+            return {"messages": [], "pending_appointment": None}
+
+    if web_ordering_only and (
+        detected_intent in {"order", "modify_order", "ask_menu"}
+        or menu_requested
+        or greeting_only
+        or str(last_msg_content).strip().isdigit()
+    ):
+        if detected_intent in {"ask_menu"} or menu_requested:
+            await _send_menu_preview(state, tenant_id, link_only=True)
+            return {
+                "messages": [],
+                "order_cart": [],
+                "pending_cart": [],
+                "pending_change": None,
+                "pending_reorder": None,
+                "next_step": None,
+            }
+        if greeting_only:
+            await send_whatsapp_message(
+                state["customer_phone"],
+                "Hallo! Bestelle am schnellsten hier über die Speisekarte:",
+                tenant_id,
+                **_test_flags(state),
+            )
+            await _send_menu_preview(state, tenant_id, link_only=True)
+            return {
+                "messages": [],
+                "order_cart": [],
+                "pending_cart": [],
+                "pending_change": None,
+                "pending_reorder": None,
+                "next_step": None,
+            }
+        await send_whatsapp_message(
+            state["customer_phone"],
+            "Zum Bestellen nutze bitte unsere Speisekarte:",
+            tenant_id,
+            **_test_flags(state),
+        )
+        await _send_menu_preview(state, tenant_id, link_only=True)
+        return {
+            "messages": [],
+            "order_cart": [],
+            "pending_cart": [],
+            "pending_change": None,
+            "pending_reorder": None,
+            "next_step": None,
+        }
+    if (
+        affirmative
+        and last_ai_content
+        and any(k in last_ai_content.lower() for k in ["menü", "menu", "speisekarte", "karte"])
+        and not state.get("pending_cart")
+        and not state.get("pending_change")
+        and not state.get("pending_reorder")
+    ):
+        await _send_menu_preview(state, tenant_id, link_only=True)
+        return {"messages": []}
+
+    if web_ordering_only and isinstance(last_msg_content, str) and "wie letz" in last_msg_content.lower():
+        await send_whatsapp_message(
+            state["customer_phone"],
+            "Zum Nachbestellen nutze bitte die Speisekarte:",
+            tenant_id,
+            **_test_flags(state),
+        )
+        await _send_menu_preview(state, tenant_id, link_only=True)
+        return {
+            "messages": [],
+            "order_cart": [],
+            "pending_cart": [],
+            "pending_change": None,
+            "pending_reorder": None,
+            "next_step": None,
+        }
 
     if isinstance(last_msg_content, str) and "wie letz" in last_msg_content.lower():
         recent = await get_recent_orders(state["customer_phone"], tenant_id, limit=5)
@@ -980,6 +1290,7 @@ async def node_agent(state: AgentState):
 
     # 1. Fetch Context (Menu) from DB
     menu_context = await get_menu_context(tenant_id)
+    menu_signature = await get_menu_signature(tenant_id)
     tenant_settings = await get_tenant_settings(tenant_id)
     modifiers_text = await get_modifiers_text(tenant_id)
 
@@ -1007,8 +1318,8 @@ async def node_agent(state: AgentState):
         f"entities={json.dumps(entities, ensure_ascii=False)}. "
         "Ziel: Nutzer zur Bestellung führen. "
         "Bei Begrüßung/Smalltalk kurz antworten und Menü/Highlights anbieten. "
-        "Wenn konkrete Artikel genannt werden, nutze add_to_order. "
-        "Für Änderungen nutze remove_from_order oder update_quantity."
+        "Wenn Bestellung oder Menü angefragt wird, schicke den Speisekarten-Link. "
+        "Für Allergene oder Details nutze lookup_item_details."
     )
     last_order = await get_customer_last_order_summary(state["customer_phone"], tenant_id)
     memory_hint = None
@@ -1024,13 +1335,19 @@ async def node_agent(state: AgentState):
         messages.append(SystemMessage(content=memory_hint))
     messages += state["messages"]
 
-    menu_keywords = ["menü", "menu", "speisekarte", "karte"]
     menu_requested = any(k in str(last_msg_content).lower() for k in menu_keywords)
+    greeting_only = (
+        detected_intent in {"greeting", "smalltalk"}
+        and not (entities.get("items") if isinstance(entities, dict) else None)
+        and "?" not in str(last_msg_content)
+        and len(str(last_msg_content).split()) <= 3
+    )
     should_send_menu_preview = (
-        (detected_intent in {"order", "ask_menu"} or menu_requested)
+        (detected_intent in {"order", "ask_menu"} or menu_requested or greeting_only)
         and not state.get("order_cart")
         and not (entities.get("items") if isinstance(entities, dict) else None)
     )
+    cacheable_intent = _should_use_semantic_cache(state, detected_intent, str(last_msg_content))
 
     if state.get("next_step") == "wait_for_fulfillment_choice":
         if last_interactive.get("id") == "fulfillment_pickup" or "Abholung" in str(last_msg_content) or "Abhol" in str(last_msg_content):
@@ -1118,6 +1435,27 @@ async def node_agent(state: AgentState):
         )
         return {"messages": [AIMessage(content="Adresse Option gesendet")], "waiting_for_location": True}
 
+    if _should_use_semantic_cache(state, detected_intent, str(last_msg_content)):
+        cached = await get_semantic_cache(
+            tenant_id=tenant_id,
+            locale=state.get("detected_locale"),
+            namespace=detected_intent or "unknown",
+            text=str(last_msg_content),
+            menu_signature=menu_signature,
+        )
+        if cached:
+            cached_text = cached.get("response_text") or ""
+            if cached_text:
+                await send_whatsapp_message(
+                    state["customer_phone"],
+                    cached_text,
+                    tenant_id,
+                    **_test_flags(state),
+                )
+            if cached.get("send_menu"):
+                await _send_menu_preview(state, tenant_id)
+            return {"messages": [AIMessage(content=cached_text)]}
+
     tool_specs = [
         {
             "type": "function",
@@ -1128,51 +1466,6 @@ async def node_agent(state: AgentState):
                     "type": "object",
                     "properties": {"item_name": {"type": "string", "description": "Name des Artikels"}},
                     "required": ["item_name"],
-                },
-            },
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "add_to_order",
-                "description": "Füge einen Artikel zum Warenkorb hinzu.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "item_name": {"type": "string", "description": "Konkreter Name des Gerichts"},
-                        "quantity": {"type": "integer", "default": 1},
-                        "notes": {"type": "string", "description": "Sonderwünsche wie 'ohne Zwiebeln'"},
-                    },
-                    "required": ["item_name"],
-                },
-            },
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "remove_from_order",
-                "description": "Entferne einen Artikel aus dem Warenkorb.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "item_name": {"type": "string", "description": "Name des Artikels"},
-                    },
-                    "required": ["item_name"],
-                },
-            },
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "update_quantity",
-                "description": "Aktualisiere die Menge eines Artikels im Warenkorb.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "item_name": {"type": "string", "description": "Name des Artikels"},
-                        "quantity": {"type": "integer", "description": "Neue Menge"},
-                    },
-                    "required": ["item_name", "quantity"],
                 },
             },
         },
@@ -1374,6 +1667,16 @@ async def node_agent(state: AgentState):
     if should_send_menu_preview:
         if response_text.strip():
             await send_whatsapp_message(state["customer_phone"], response_text, tenant_id, **_test_flags(state))
+            if cacheable_intent:
+                await store_semantic_cache(
+                    tenant_id=tenant_id,
+                    locale=state.get("detected_locale"),
+                    namespace=detected_intent or "unknown",
+                    text=str(last_msg_content),
+                    response_text=response_text,
+                    menu_signature=menu_signature,
+                    send_menu=True,
+                )
         await _send_menu_preview(state, tenant_id)
         return {"messages": [ai_msg]}
 
@@ -1469,6 +1772,16 @@ async def node_agent(state: AgentState):
         )
     else:
         await send_whatsapp_message(state["customer_phone"], response_text, tenant_id, **_test_flags(state))
+        if cacheable_intent and response_text.strip():
+            await store_semantic_cache(
+                tenant_id=tenant_id,
+                locale=state.get("detected_locale"),
+                namespace=detected_intent or "unknown",
+                text=str(last_msg_content),
+                response_text=response_text,
+                menu_signature=menu_signature,
+                send_menu=False,
+            )
         if (
             state.get("order_cart")
             and not state.get("checkout_confirmed")

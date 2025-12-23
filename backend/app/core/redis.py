@@ -5,7 +5,7 @@ import redis.asyncio as redis
 from langchain_core.messages import AIMessage, HumanMessage, BaseMessage
 
 from app.core.config import settings
-from datetime import datetime
+from datetime import datetime, timezone
 
 # Initialize Pool
 redis_pool = redis.ConnectionPool(
@@ -44,7 +44,8 @@ async def append_history(
     msgs = []
     for m in messages:
         role = "human" if isinstance(m, HumanMessage) else "ai"
-        msgs.append(json.dumps({"role": role, "content": m.content, "ts": datetime.utcnow().isoformat()}))
+        ts = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        msgs.append(json.dumps({"role": role, "content": m.content, "ts": ts}))
     if not msgs:
         return
     client = redis.Redis(connection_pool=redis_pool)
@@ -117,6 +118,29 @@ async def get_shop_draft(token: str):
     await client.close()
     if not raw:
         return None
+
+
+async def set_driver_location(
+    tenant_id: str,
+    driver_id: str,
+    payload: dict,
+    ttl_seconds: int = 60 * 15,
+):
+    client = redis.Redis(connection_pool=redis_pool)
+    await client.setex(f"driver:loc:{tenant_id}:{driver_id}", ttl_seconds, json.dumps(payload))
+    await client.close()
+
+
+async def get_driver_location(tenant_id: str, driver_id: str):
+    client = redis.Redis(connection_pool=redis_pool)
+    raw = await client.get(f"driver:loc:{tenant_id}:{driver_id}")
+    await client.close()
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except Exception:
+        return None
     try:
         return json.loads(raw)
     except Exception:
@@ -133,6 +157,23 @@ async def set_optout(tenant_id: str, phone: str, ttl_seconds: int = 60 * 60 * 24
     client = redis.Redis(connection_pool=redis_pool)
     await client.setex(f"optout:{tenant_id}:{phone}", ttl_seconds, "1")
     await client.close()
+
+
+async def set_last_order_for_phone(tenant_id: str, phone: str, order_id: str, ttl_seconds: int = 60 * 60 * 24):
+    if not phone or not order_id:
+        return
+    client = redis.Redis(connection_pool=redis_pool)
+    await client.setex(f"last_order:{tenant_id}:{phone}", ttl_seconds, order_id)
+    await client.close()
+
+
+async def get_last_order_for_phone(tenant_id: str, phone: str):
+    if not phone:
+        return None
+    client = redis.Redis(connection_pool=redis_pool)
+    order_id = await client.get(f"last_order:{tenant_id}:{phone}")
+    await client.close()
+    return order_id
 
 
 async def scan_optouts(tenant_id: str, pattern: str = "*", count: int = 100):

@@ -15,17 +15,28 @@ export const SuccessPage = () => {
   const { tenantId = "" } = useParams();
   const [searchParams] = useSearchParams();
   const orderId = searchParams.get("order_id") || "";
+  const provider = searchParams.get("provider") || "";
+  const gatewayId = searchParams.get("token") || "";
   const [status, setStatus] = useState<OrderStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [waNumber, setWaNumber] = useState<string | null>(null);
 
   useEffect(() => {
     if (!orderId) return;
+    if (provider.toLowerCase() === "paypal" && gatewayId) {
+      api
+        .post("/api/shop/payment/confirm", {
+          order_id: orderId,
+          provider: "PAYPAL",
+          gateway_id: gatewayId,
+        })
+        .catch(() => {});
+    }
     api
       .get(`/api/shop/order/${orderId}`)
       .then((res) => setStatus(res.data))
       .catch(() => setError("Bestellung nicht gefunden."));
-  }, [orderId]);
+  }, [orderId, provider, gatewayId]);
 
   useEffect(() => {
     if (!tenantId) return;

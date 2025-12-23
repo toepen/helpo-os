@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { api } from "@/lib/api";
 import { ItemDetailsDialog } from "./item-details-dialog";
+import { PageToolbar } from "@/components/layout/page-toolbar";
 
 type MenuItem = {
   id: number;
@@ -62,21 +63,29 @@ export const MenuManager = () => {
   if (isLoading) return <Loader2 className="animate-spin" />;
 
   return (
-    <div className="p-4 max-w-2xl mx-auto pb-24">
-      <div className="flex justify-between items-center mb-6">
-        <h1 className="text-2xl font-black text-slate-800">Speisekarte</h1>
-        <Button onClick={() => setIsAdding(!isAdding)}>
-          <Plus className="mr-2 h-4 w-4" /> Neu
-        </Button>
-      </div>
+    <div className="space-y-4">
+      <PageToolbar
+        title="Speisekarte"
+        subtitle="Artikel verwalten, Preise anpassen und Verfügbarkeit steuern."
+        actions={
+          <Button onClick={() => setIsAdding(!isAdding)} size="sm" variant="primary">
+            <Plus className="mr-2 h-4 w-4" /> Neu
+          </Button>
+        }
+      />
 
-      {isAdding && <AddItemForm onClose={() => setIsAdding(false)} onCreated={() => queryClient.invalidateQueries({ queryKey: ["menu"] })} />}
+      {isAdding && (
+        <AddItemForm
+          onClose={() => setIsAdding(false)}
+          onCreated={() => queryClient.invalidateQueries({ queryKey: ["menu"] })}
+        />
+      )}
 
-      <div className="space-y-4">
+      <div className="space-y-2">
         {items?.map((item) => (
           <div
             key={item.id}
-            className={`bg-white p-4 rounded-lg border shadow-sm flex gap-4 ${
+            className={`bg-white p-3 rounded-xl shadow-sm flex gap-4 border border-slate-100 ${
               !item.is_available ? "opacity-60 bg-slate-50" : ""
             }`}
           >
@@ -91,30 +100,23 @@ export const MenuManager = () => {
             <div className="flex-1">
               <div className="flex justify-between items-start">
                 <div>
-                  <h3 className="font-bold text-lg">{item.name}</h3>
-                  <p className="text-xs uppercase text-slate-500 font-semibold">{item.category || "Allgemein"}</p>
+                  <h3 className="font-medium text-base">{item.name}</h3>
+                  <p className="text-xs text-slate-500">{item.category || "Allgemein"}</p>
                 </div>
-                <span className="font-mono font-medium">{(item.price_cents / 100).toFixed(2)}€</span>
+                <span className="text-sm font-medium">{(item.price_cents / 100).toFixed(2)}€</span>
               </div>
               <p className="text-slate-500 text-sm line-clamp-1">{item.description}</p>
             </div>
 
-            <div className="flex flex-col items-center justify-center pl-2 border-l">
+            <div className="flex flex-col items-center justify-center pl-2">
               <Switch
                 checked={item.is_available}
                 onCheckedChange={(val) => toggleStock.mutate({ id: item.id, status: val })}
               />
-              <span className="text-[10px] uppercase font-bold text-slate-400 mt-1">
+              <span className="text-[10px] text-slate-400 mt-1">
                 {item.is_available ? "Aktiv" : "Ausverkauft"}
               </span>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="mt-2 text-xs"
-                onClick={() => {
-                  updateItem.mutate(item);
-                }}
-              >
+              <Button variant="ghost" size="sm" className="mt-2 text-xs" onClick={() => updateItem.mutate(item)}>
                 Speichern
               </Button>
             </div>
@@ -168,10 +170,7 @@ const AddItemForm = ({ onClose, onCreated }: { onClose: () => void; onCreated: (
   };
 
   return (
-    <form
-      onSubmit={handleSubmit}
-      className="bg-blue-50 p-4 rounded-xl mb-6 border border-blue-100 space-y-3"
-    >
+    <form onSubmit={handleSubmit} className="bg-slate-50 p-4 rounded-2xl shadow-sm space-y-3">
       <div className="flex gap-3">
         <Input placeholder="Name" value={name} onChange={(e) => setName(e.target.value)} required />
         <Input

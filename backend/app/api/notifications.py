@@ -7,9 +7,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_tenant_id
 from app.core.database import get_db
+from app.core.tenant_settings import get_tenant_settings
 from app.domain.models import WhatsappTemplate
 
 router = APIRouter()
+
+
+async def _ensure_notifications_enabled(db: AsyncSession, tenant_id: str) -> None:
+    settings_row = await get_tenant_settings(db, tenant_id)
+    if settings_row and settings_row.feature_flags:
+        if settings_row.feature_flags.get("notifications_templates") is False:
+            raise HTTPException(status_code=403, detail="Notification templates are disabled for this tenant.")
 
 
 class TemplatePayload(BaseModel):
@@ -30,6 +38,7 @@ async def list_templates(
     tenant_id: str = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_db),
 ):
+    await _ensure_notifications_enabled(db, tenant_id)
     result = await db.execute(
         select(WhatsappTemplate).where(WhatsappTemplate.tenant_id == tenant_id).order_by(WhatsappTemplate.id.desc())
     )
@@ -58,6 +67,7 @@ async def create_template(
     tenant_id: str = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_db),
 ):
+    await _ensure_notifications_enabled(db, tenant_id)
     template = WhatsappTemplate(
         tenant_id=tenant_id,
         name=payload.name,
@@ -84,6 +94,7 @@ async def update_template(
     tenant_id: str = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_db),
 ):
+    await _ensure_notifications_enabled(db, tenant_id)
     template = await db.get(WhatsappTemplate, template_id)
     if not template or template.tenant_id != tenant_id:
         raise HTTPException(status_code=404, detail="Template not found")
@@ -108,6 +119,7 @@ async def delete_template(
     tenant_id: str = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_db),
 ):
+    await _ensure_notifications_enabled(db, tenant_id)
     template = await db.get(WhatsappTemplate, template_id)
     if not template or template.tenant_id != tenant_id:
         raise HTTPException(status_code=404, detail="Template not found")

@@ -200,3 +200,71 @@ async def send_template_message(
     if components:
         payload["template"]["components"] = components
     await send_payload_to_meta(payload, phone_id, is_test_mode=is_test_mode, state_outputs=state_outputs)
+
+
+async def get_media_url(media_id: str, token: str | None = None) -> dict:
+    """
+    Resolve a WhatsApp media ID to a downloadable URL.
+    """
+    auth_token = token or settings.WHATSAPP_API_TOKEN
+    url = f"https://graph.facebook.com/v17.0/{media_id}"
+    headers = {"Authorization": f"Bearer {auth_token}"}
+    async with httpx.AsyncClient() as client:
+        resp = await client.get(url, headers=headers)
+        resp.raise_for_status()
+        return resp.json()
+
+
+async def download_media(media_url: str, token: str | None = None) -> bytes:
+    """
+    Download media bytes from a WhatsApp media URL.
+    """
+    auth_token = token or settings.WHATSAPP_API_TOKEN
+    headers = {"Authorization": f"Bearer {auth_token}"}
+    async with httpx.AsyncClient() as client:
+        resp = await client.get(media_url, headers=headers)
+        resp.raise_for_status()
+        return resp.content
+
+
+async def upload_media_bytes(
+    data: bytes,
+    mime_type: str,
+    phone_id: str,
+    token: str | None = None,
+) -> str:
+    """
+    Upload media to WhatsApp and return the media ID.
+    """
+    auth_token = token or settings.WHATSAPP_API_TOKEN
+    url = f"https://graph.facebook.com/v17.0/{phone_id}/media"
+    headers = {"Authorization": f"Bearer {auth_token}"}
+    files = {"file": ("audio", data, mime_type)}
+    form = {"messaging_product": "whatsapp", "type": mime_type}
+    async with httpx.AsyncClient() as client:
+        resp = await client.post(url, data=form, files=files, headers=headers)
+        resp.raise_for_status()
+        media_id = resp.json().get("id")
+        if not media_id:
+            raise ValueError("No media ID returned from WhatsApp upload.")
+        return media_id
+
+
+async def send_whatsapp_audio(
+    to: str,
+    media_id: str,
+    phone_id: str,
+    *,
+    is_test_mode: bool = False,
+    state_outputs: Optional[List[dict]] = None,
+):
+    """
+    Sends an audio message by media ID.
+    """
+    payload = {
+        "messaging_product": "whatsapp",
+        "to": to,
+        "type": "audio",
+        "audio": {"id": media_id},
+    }
+    await send_payload_to_meta(payload, phone_id, is_test_mode=is_test_mode, state_outputs=state_outputs)

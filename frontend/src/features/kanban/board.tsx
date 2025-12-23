@@ -5,27 +5,96 @@ import { OrderCard } from "@/components/order-card";
 import { api } from "@/lib/api";
 import { OrderCardData } from "@/features/orders/types";
 import { format } from "date-fns";
+import { useTenantSettings } from "@/hooks/use-tenant-settings";
 
 // Column Definitions
 const COLUMNS = {
-  NEW: { id: "NEW", title: "🔔 Neu", color: "bg-red-50" },
-  COOKING: { id: "COOKING", title: "🔥 In Zubereitung", color: "bg-orange-50" },
-  READY: { id: "READY", title: "✅ Bereit / Fahrer", color: "bg-green-50" },
-  ON_HOLD: { id: "ON_HOLD", title: "⏸️ On Hold", color: "bg-yellow-50" },
+  NEW: {
+    id: "NEW",
+    title: "Neu",
+    accentHeader: "bg-slate-50",
+    accentText: "text-slate-700",
+    accentPill: "bg-slate-600 text-white border-transparent",
+  },
+  PAID: {
+    id: "PAID",
+    title: "Bezahlt",
+    accentHeader: "bg-emerald-50",
+    accentText: "text-emerald-700",
+    accentPill: "bg-emerald-600 text-white border-transparent",
+  },
+  COOKING: {
+    id: "COOKING",
+    title: "Zubereitung",
+    accentHeader: "bg-amber-50",
+    accentText: "text-amber-700",
+    accentPill: "bg-amber-600 text-white border-transparent",
+  },
+  ON_THE_WAY: {
+    id: "ON_THE_WAY",
+    title: "Unterwegs",
+    accentHeader: "bg-indigo-50",
+    accentText: "text-indigo-700",
+    accentPill: "bg-indigo-600 text-white border-transparent",
+  },
+  READY: {
+    id: "READY",
+    title: "Abholbereit",
+    accentHeader: "bg-teal-50",
+    accentText: "text-teal-700",
+    accentPill: "bg-teal-600 text-white border-transparent",
+  },
 } as const;
 
 type ColumnKey = keyof typeof COLUMNS;
 type AllColumnKey = ColumnKey | "DONE";
 
-const STATUS_FLOW: Record<string, AllColumnKey | null> = {
+const STATUS_FLOW: Record<AllColumnKey, AllColumnKey | null> = {
   NEW: "COOKING",
+  PAID: "COOKING",
   COOKING: "READY",
   READY: "DONE",
+  ON_THE_WAY: "DONE",
   DONE: null,
-  ON_HOLD: "COOKING",
+};
+
+const completedStatuses = new Set(["DONE", "DELIVERED", "CANCELLED"]);
+const inTransitStatuses = new Set(["ASSIGNED", "PICKED_UP"]);
+
+const getColumnForOrder = (order: Order): AllColumnKey => {
+  if (order.status && completedStatuses.has(order.status)) {
+    return "DONE";
+  }
+  if (
+    order.order_type === "DELIVERY" &&
+    order.delivery_status &&
+    inTransitStatuses.has(order.delivery_status)
+  ) {
+    return "ON_THE_WAY";
+  }
+  if (order.status === "READY") return "READY";
+  if (order.status === "COOKING") return "COOKING";
+  if (!order.status || order.status === "NEW" || order.status === "PENDING_PAYMENT") {
+    return order.payment_status === "PAID" ? "PAID" : "NEW";
+  }
+  return "NEW";
+};
+
+const isTrackingActive = (order: Order) =>
+  !!order.delivery_tracking_url &&
+  !!order.delivery_status &&
+  inTransitStatuses.has(order.delivery_status);
+
+const getStatusForColumn = (column: AllColumnKey, current?: string) => {
+  if (column === "NEW") return "NEW";
+  if (column === "COOKING") return "COOKING";
+  if (column === "READY") return "READY";
+  if (column === "DONE") return "DONE";
+  return current;
 };
 
 type Order = OrderCardData;
+type Driver = { id: string; name: string; is_active: boolean };
 
 // Basic state mover used for optimistic UI
 const moveOrder = (
@@ -34,41 +103,83 @@ const moveOrder = (
   to: AllColumnKey,
   sourceIdx: number,
   destIdx: number,
+  statusForTarget?: string,
 ) => {
   const newState: Record<AllColumnKey, Order[]> = {
     NEW: [...state.NEW],
+    PAID: [...state.PAID],
     COOKING: [...state.COOKING],
+    ON_THE_WAY: [...state.ON_THE_WAY],
     READY: [...state.READY],
     DONE: [...state.DONE],
-    ON_HOLD: [...state.ON_HOLD],
   };
   const [moved] = newState[from].splice(sourceIdx, 1);
-  newState[to].splice(destIdx, 0, moved);
+  if (moved && statusForTarget) {
+    moved.status = statusForTarget;
+  }
+  if (moved) {
+    newState[to].splice(destIdx, 0, moved);
+  }
   return newState;
 };
 
+const updateOrderInState = (
+  prev: Record<AllColumnKey, Order[]>,
+  orderId: string,
+  updater: (order: Order) => Order,
+) => {
+  let updated: Order | null = null;
+  const next = Object.keys(prev).reduce((acc, col) => {
+    const key = col as AllColumnKey;
+    acc[key] = prev[key].filter((order) => {
+      if (order.id === orderId) {
+        updated = updater(order);
+        return false;
+      }
+      return true;
+    });
+    return acc;
+  }, {} as Record<AllColumnKey, Order[]>);
+
+  if (!updated) return prev;
+  const target = getColumnForOrder(updated);
+  next[target] = [updated, ...(next[target] || [])];
+  return next;
+};
+
 export const KanbanBoard = () => {
+  const { data: settings } = useTenantSettings();
   const [orders, setOrders] = useState<Record<AllColumnKey, Order[]>>({
     NEW: [],
+    PAID: [],
     COOKING: [],
+    ON_THE_WAY: [],
     READY: [],
     DONE: [],
-    ON_HOLD: [],
   });
   const [openHistoryId, setOpenHistoryId] = useState<string | null>(null);
   const [history, setHistory] = useState<Record<string, any[]>>({});
   const [historyLoading, setHistoryLoading] = useState<Record<string, boolean>>({});
+  const [driverLoading, setDriverLoading] = useState<Record<string, boolean>>({});
+  const [drivers, setDrivers] = useState<Driver[]>([]);
+  const canMoveStatus = settings?.feature_flags?.orders_move_status ?? true;
+  const driversEnabled = settings?.feature_flags?.drivers ?? true;
 
   useEffect(() => {
     const fetchOrders = async () => {
       try {
         const res = await api.get("/api/orders");
         const data = (res.data as any[]) || [];
-        const mapped: Record<AllColumnKey, Order[]> = { NEW: [], COOKING: [], READY: [], DONE: [], ON_HOLD: [] };
+        const mapped: Record<AllColumnKey, Order[]> = {
+          NEW: [],
+          PAID: [],
+          COOKING: [],
+          ON_THE_WAY: [],
+          READY: [],
+          DONE: [],
+        };
         data.forEach((o: any) => {
-          const status = (o.status as AllColumnKey) || "NEW";
-          const target = mapped[status] ? status : "NEW";
-          mapped[target].push({
+          const order: Order = {
             id: o.id,
             customerHash: o.customer_name || o.id,
             customerName: o.customer_name || undefined,
@@ -86,7 +197,14 @@ export const KanbanBoard = () => {
             order_type: o.order_type,
             status: o.status,
             payment_status: o.payment_status,
-          });
+            delivery_provider: o.delivery_provider,
+            delivery_tracking_url: o.delivery_tracking_url,
+            delivery_status: o.delivery_status,
+            driver_id: o.driver_id,
+            driver_location: o.driver_location,
+          };
+          const target = getColumnForOrder(order);
+          mapped[target].push(order);
         });
         setOrders(mapped);
       } catch (err) {
@@ -96,8 +214,23 @@ export const KanbanBoard = () => {
     fetchOrders();
   }, []);
 
+  useEffect(() => {
+    if (!driversEnabled) return;
+    const fetchDrivers = async () => {
+      try {
+        const res = await api.get("/api/drivers");
+        const list = (res.data as Driver[]) || [];
+        setDrivers(list.filter((d) => d.is_active));
+      } catch (err) {
+        console.error("Failed to load drivers", err);
+      }
+    };
+    fetchDrivers();
+  }, [driversEnabled]);
+
   // Handle Drag End
   const onDragEnd = async (result: DropResult) => {
+    if (!canMoveStatus) return;
     const { source, destination, draggableId } = result;
 
     if (!destination) return;
@@ -108,7 +241,7 @@ export const KanbanBoard = () => {
 
     // Block drag if payment not settled and move is into production columns
     const dragged = orders[startCol][source.index];
-    const blockedTargets: AllColumnKey[] = ["COOKING", "READY", "DONE", "ON_HOLD"];
+    const blockedTargets: AllColumnKey[] = ["COOKING", "READY", "DONE", "ON_THE_WAY"];
     const requiresPayment =
       dragged.payment_status &&
       !["PAID"].includes(dragged.payment_status) &&
@@ -118,13 +251,26 @@ export const KanbanBoard = () => {
     if (requiresPayment && blockedTargets.includes(endCol)) {
       return;
     }
+    if (endCol === "PAID" || endCol === "ON_THE_WAY") {
+      return;
+    }
 
     const prev = orders;
-    const optimistic = moveOrder(orders, startCol, endCol, source.index, destination.index);
+    const statusForTarget = getStatusForColumn(endCol, dragged.status);
+    const optimistic = moveOrder(
+      orders,
+      startCol,
+      endCol,
+      source.index,
+      destination.index,
+      statusForTarget,
+    );
     setOrders(optimistic);
 
     try {
-      await api.patch(`/api/orders/${draggableId}/status`, { status: endCol });
+      if (statusForTarget) {
+        await api.patch(`/api/orders/${draggableId}/status`, { status: statusForTarget });
+      }
     } catch (err) {
       console.error("Failed to sync status", err);
       // Optionally revert state here
@@ -133,9 +279,10 @@ export const KanbanBoard = () => {
   };
 
   const advanceOrder = async (order: Order, current: AllColumnKey) => {
+    if (!canMoveStatus) return;
     const next = STATUS_FLOW[current];
     if (!next) return;
-    const blockedTargets: AllColumnKey[] = ["COOKING", "READY", "DONE", "ON_HOLD"];
+    const blockedTargets: AllColumnKey[] = ["COOKING", "READY", "DONE", "ON_THE_WAY"];
     const requiresPayment =
       order.payment_status &&
       !["PAID"].includes(order.payment_status) &&
@@ -149,11 +296,15 @@ export const KanbanBoard = () => {
     const prev = orders;
     const sourceIdx = orders[current].findIndex((o) => o.id === order.id);
     if (sourceIdx === -1) return;
-    const optimistic = moveOrder(orders, current, next, sourceIdx, 0);
+    if (next === "PAID" || next === "ON_THE_WAY") return;
+    const statusForTarget = getStatusForColumn(next, order.status);
+    const optimistic = moveOrder(orders, current, next, sourceIdx, 0, statusForTarget);
     setOrders(optimistic);
 
     try {
-      await api.patch(`/api/orders/${order.id}/status`, { status: next });
+      if (statusForTarget) {
+        await api.patch(`/api/orders/${order.id}/status`, { status: statusForTarget });
+      }
     } catch (err) {
       console.error("Failed to advance status", err);
       setOrders(prev);
@@ -193,44 +344,86 @@ export const KanbanBoard = () => {
         requested_pickup_time: today.toISOString(),
       });
       // refresh local state
-      setOrders((prev) => {
-        const copy = { ...prev };
-        (Object.keys(copy) as ColumnKey[]).forEach((col) => {
-          copy[col] = copy[col].map((o) =>
-            o.id === order.id ? { ...o, pickup_time: timeValue } : o,
-          ) as Order[];
-        });
-        return copy;
-      });
+      setOrders((prev) =>
+        updateOrderInState(prev, order.id, (current) => ({ ...current, pickup_time: timeValue })),
+      );
     } catch (err) {
       console.error("Failed to save pickup time", err);
     }
   };
 
+  const handleRequestDriver = async (order: Order) => {
+    if (!settings?.delivery_provider || settings.delivery_provider === "NONE") return;
+    setDriverLoading((p) => ({ ...p, [order.id]: true }));
+    try {
+      const res = await api.post(`/api/orders/${order.id}/request_driver`);
+      const { tracking_url, delivery_status, delivery_provider } = res.data || {};
+      setOrders((prev) =>
+        updateOrderInState(prev, order.id, (current) => ({
+          ...current,
+          delivery_tracking_url: tracking_url || current.delivery_tracking_url,
+          delivery_status: delivery_status || "REQUESTED",
+          delivery_provider: delivery_provider || current.delivery_provider,
+        })),
+      );
+    } catch (err) {
+      console.error("Failed to request driver", err);
+    } finally {
+      setDriverLoading((p) => ({ ...p, [order.id]: false }));
+    }
+  };
+
+  const handleAssignDriver = async (order: Order, driverId: string) => {
+    try {
+      await api.post(`/api/orders/${order.id}/assign_driver`, { driver_id: driverId });
+      setOrders((prev) =>
+        updateOrderInState(prev, order.id, (current) => ({
+          ...current,
+          driver_id: driverId,
+          delivery_status: "ASSIGNED",
+        })),
+      );
+    } catch (err) {
+      console.error("Failed to assign driver", err);
+    }
+  };
+
   return (
-    <div className="h-screen flex flex-col bg-slate-100">
-      <header className="bg-white p-4 border-b flex justify-between items-center sticky top-0 z-10">
-        <h1 className="text-2xl font-black text-slate-800 tracking-tight">
-          GASTRO<span className="text-blue-600">DIRECT</span>
-        </h1>
-        <div className="flex gap-2">
-          <span className="w-3 h-3 bg-green-500 rounded-full animate-pulse" />
-          <span className="text-sm font-bold text-slate-600">Online</span>
+    <div className="flex flex-col gap-4">
+      {!canMoveStatus ? (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          Statusänderungen sind deaktiviert. Bitte aktiviere „Orders: Status ändern“ in den Einstellungen.
         </div>
-      </header>
+      ) : null}
 
       <DragDropContext onDragEnd={onDragEnd}>
-        <div className="flex-1 overflow-y-auto p-4">
-          <div className="grid gap-4 grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-            {Object.entries(COLUMNS).map(([colId, colDef]) => (
+        <div className={`flex-1 overflow-y-auto ${!canMoveStatus ? "opacity-80" : ""}`}>
+          <div className="flex gap-4 overflow-x-auto pb-2">
+            {Object.entries(COLUMNS).map(([colId, colDef]) => {
+              const liveCount = (orders[colId as ColumnKey] || []).filter(isTrackingActive).length;
+              return (
               <div
                 key={colId}
-                className={`rounded-xl flex flex-col max-h-full ${colDef.color} shadow-inner`}
+                className="rounded-2xl flex flex-col min-w-[280px] max-w-[320px] bg-white shadow-sm"
               >
-                <div className="p-4 pb-2">
-                  <h2 className="text-lg font-black uppercase text-slate-700 flex justify-between">
+                <div className={`rounded-t-2xl p-4 pb-2 ${colDef.accentHeader}`}>
+                  <h2 className="text-base font-medium text-slate-700 flex justify-between">
                     {colDef.title}
-                    <span className="bg-white px-2 rounded text-sm border">{orders[colId as ColumnKey]?.length || 0}</span>
+                    <span className="flex items-center gap-2">
+                      {!canMoveStatus ? (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] text-slate-500">
+                          🔒 Gesperrt
+                        </span>
+                      ) : null}
+                      {liveCount > 0 ? (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] text-emerald-700 uppercase tracking-wide">
+                          Live {liveCount}
+                        </span>
+                      ) : null}
+                      <span className={`px-2 rounded-full text-xs border ${colDef.accentPill}`}>
+                        {orders[colId as ColumnKey]?.length || 0}
+                      </span>
+                    </span>
                   </h2>
                 </div>
 
@@ -249,7 +442,22 @@ export const KanbanBoard = () => {
                           index={index}
                           {...order}
                           status={order.status}
-                          onAdvance={() => advanceOrder(order, colId as ColumnKey)}
+                          onAdvance={canMoveStatus ? () => advanceOrder(order, colId as ColumnKey) : undefined}
+                          dragDisabled={!canMoveStatus}
+                          onRequestDriver={
+                            order.order_type === "DELIVERY"
+                              ? () => handleRequestDriver(order)
+                              : undefined
+                          }
+                          driverLoading={driverLoading[order.id]}
+                          driverEnabled={settings?.delivery_provider !== "NONE"}
+                          drivers={drivers}
+                          assignedDriverId={order.driver_id}
+                          onAssignDriver={
+                            driversEnabled && colId === "READY"
+                              ? (driverId) => handleAssignDriver(order, driverId)
+                              : undefined
+                          }
                           onPickupTimeSave={
                             order.order_type === "PICKUP"
                               ? (time) => handlePickupTimeSave(order, time)
@@ -266,7 +474,8 @@ export const KanbanBoard = () => {
                   )}
               </Droppable>
             </div>
-          ))}
+          );
+          })}
         </div>
       </div>
       </DragDropContext>

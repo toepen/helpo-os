@@ -64,7 +64,7 @@ export const LoginPage = () => {
       <div className="bg-white/90 backdrop-blur p-8 rounded-2xl shadow-xl w-full max-w-xl space-y-8 border border-slate-100">
         <div className="space-y-2 text-center">
           <div className="flex items-center justify-center gap-2 text-slate-900">
-            <ShieldCheck className="w-5 h-5 text-blue-600" />
+            <ShieldCheck className="w-5 h-5 text-[color:var(--accent-600)]" />
             <h1 className="text-2xl font-black tracking-tight">GastroDirect Admin</h1>
           </div>
           <p className="text-sm text-slate-500">Schnell anmelden mit Google, E-Mail oder SMS-Code.</p>

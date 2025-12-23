@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import List, Optional
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text, text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, ENUM as PgEnum
 from sqlalchemy.ext.asyncio import AsyncAttrs
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -25,6 +25,32 @@ class BusinessType(str, PyEnum):
     SERVICES = "SERVICES"
     CRAFTSMANSHIP = "CRAFTSMANSHIP"
     DRIVING_SCHOOL = "DRIVING_SCHOOL"
+
+
+class ConversationMode(str, enum.Enum):
+    AI = "AI"
+    HUMAN = "HUMAN"
+
+
+class MessageChannel(str, enum.Enum):
+    WHATSAPP = "WHATSAPP"
+    WEB = "WEB"
+    SIMULATOR = "SIMULATOR"
+    INSTAGRAM = "INSTAGRAM"
+    TELEGRAM = "TELEGRAM"
+    SIGNAL = "SIGNAL"
+
+
+class MessageDirection(str, enum.Enum):
+    INBOUND = "INBOUND"
+    OUTBOUND = "OUTBOUND"
+
+
+class MessageSender(str, enum.Enum):
+    USER = "USER"
+    BOT = "BOT"
+    AGENT = "AGENT"
+    SYSTEM = "SYSTEM"
 
 
 class Tenant(Base):
@@ -77,6 +103,11 @@ class MenuItem(Base, TenantMixin):
     dietary_tags: Mapped[list[str]] = mapped_column(ARRAY(String), default=[])
     chef_notes: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     is_alcohol: Mapped[bool] = mapped_column(Boolean, default=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=text("now()"),
+        onupdate=datetime.utcnow,
+    )
 
     menu: Mapped["Menu"] = relationship(back_populates="items")
 
@@ -111,6 +142,7 @@ class Order(Base, TenantMixin):
         nullable=False,
     )
     total_cents: Mapped[int] = mapped_column(Integer, default=0)
+    order_code: Mapped[Optional[str]] = mapped_column(String(6), nullable=True, index=True)
     raw_text_input: Mapped[Optional[str]] = mapped_column(String, nullable=True)  # For debug, purge after 30 days
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
     delivery_address_json: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
@@ -118,10 +150,16 @@ class Order(Base, TenantMixin):
     order_type: Mapped[OrderType] = mapped_column(
         PgEnum(OrderType, name="order_type_enum"), default=OrderType.DELIVERY, nullable=False
     )
+    payment_method: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     requested_pickup_time: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     customer_name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     refund_cents: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     disputed: Mapped[bool] = mapped_column(Boolean, default=False)
+    delivery_provider: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    delivery_external_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    delivery_tracking_url: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    delivery_status: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    driver_id: Mapped[Optional[str]] = mapped_column(ForeignKey("drivers.id"), nullable=True)
 
     items: Mapped[List["OrderItem"]] = relationship(back_populates="order")
     customer: Mapped[Optional["Customer"]] = relationship("Customer", back_populates="orders")
@@ -139,6 +177,43 @@ class OrderItem(Base, TenantMixin):
 
     order: Mapped["Order"] = relationship(back_populates="items")
 
+
+class Appointment(Base, TenantMixin):
+    __tablename__ = "appointments"
+
+    id: Mapped[str] = mapped_column(String(50), primary_key=True)
+    customer_name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    customer_phone: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    customer_phone_id: Mapped[Optional[str]] = mapped_column(ForeignKey("customers.phone_id"), nullable=True)
+    party_size: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    start_time: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    duration_minutes: Mapped[int] = mapped_column(Integer, default=90)
+    status: Mapped[str] = mapped_column(String(20), default="PENDING")
+    notes: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    source: Mapped[str] = mapped_column(String(20), default="WHATSAPP")
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+
+
+class Driver(Base, TenantMixin):
+    __tablename__ = "drivers"
+
+    id: Mapped[str] = mapped_column(String(50), primary_key=True)
+    name: Mapped[str] = mapped_column(String(100))
+    phone: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    pin_code: Mapped[str] = mapped_column(String(20))
+    cash_in_hand: Mapped[int] = mapped_column(Integer, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+
+
+class DriverSession(Base, TenantMixin):
+    __tablename__ = "driver_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    driver_id: Mapped[str] = mapped_column(ForeignKey("drivers.id"), nullable=False)
+    token: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
 
 class FailedEvent(Base, TenantMixin):
     __tablename__ = "failed_events"
@@ -169,10 +244,32 @@ class TenantSettings(Base, TenantMixin):
             "card_at_door_enabled": False,
             "paypal_enabled": False,
             "stripe_enabled": False,
+            "payment_provider": "CASH",
             "stripe_account_id": None,
+            "paypal_client_id": None,
+            "paypal_client_secret": None,
+            "paypal_sandbox_enabled": True,
             "sells_alcohol": False,
         },
     )
+    feature_flags: Mapped[dict] = mapped_column(JSONB, default={})
+    ui_theme: Mapped[dict] = mapped_column(JSONB, default={})
+    reply_mode: Mapped[str] = mapped_column(String, default="TEXT")
+    voice_config: Mapped[dict] = mapped_column(JSONB, default={})
+    appointment_mode: Mapped[str] = mapped_column(String, default="NONE")
+    appointment_provider_url: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    appointment_slot_minutes: Mapped[int] = mapped_column(Integer, default=90)
+    appointment_capacity: Mapped[int] = mapped_column(Integer, default=0)
+    appointment_grace_minutes: Mapped[int] = mapped_column(Integer, default=30)
+    appointment_notify_phone: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    handover_notify_phone: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    handover_timeout_minutes: Mapped[int] = mapped_column(Integer, default=60)
+    delivery_provider: Mapped[str] = mapped_column(String(20), default="NONE")
+    delivery_api_key: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    delivery_client_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    delivery_customer_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    delivery_webhook_secret: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    driver_notify_whatsapp: Mapped[bool] = mapped_column(Boolean, default=True)
     whatsapp_business_number: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     minimum_order_cents: Mapped[int] = mapped_column(Integer, default=0)
     delivery_fee_cents: Mapped[int] = mapped_column(Integer, default=0)
@@ -193,6 +290,19 @@ class WhatsappTemplate(Base, TenantMixin):
     body_vars: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     footer_vars: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+
+
+class LlmCacheEntry(Base, TenantMixin):
+    __tablename__ = "llm_cache_entries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    locale: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    namespace: Mapped[str] = mapped_column(String, index=True)
+    request_text: Mapped[str] = mapped_column(Text)
+    response_text: Mapped[str] = mapped_column(Text)
+    send_menu: Mapped[bool] = mapped_column(Boolean, default=False)
+    menu_signature: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
 
 
@@ -246,6 +356,29 @@ class Customer(Base, TenantMixin):
     orders: Mapped[List["Order"]] = relationship("Order", back_populates="customer")
     tenant: Mapped["Tenant"] = relationship(back_populates="customers")
 
+
+class Conversation(Base, TenantMixin):
+    __tablename__ = "conversations"
+    __table_args__ = (UniqueConstraint("tenant_id", "channel", "external_id", name="uq_conversation_identity"),)
+
+    id: Mapped[str] = mapped_column(String(50), primary_key=True)
+    channel: Mapped[MessageChannel] = mapped_column(
+        PgEnum(MessageChannel, name="message_channel_enum", create_type=False),
+        nullable=False,
+    )
+    external_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    display_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    language: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    mode: Mapped[ConversationMode] = mapped_column(
+        PgEnum(ConversationMode, name="conversation_mode_enum", create_type=False),
+        default=ConversationMode.AI,
+        nullable=False,
+    )
+    status: Mapped[str] = mapped_column(String(20), default="OPEN")
+    last_message_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    last_human_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    metadata_json: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+
 class BroadcastCampaign(Base, TenantMixin):
     __tablename__ = "broadcasts"
 
@@ -288,6 +421,21 @@ class ConversationMessage(Base, TenantMixin):
     phone: Mapped[str] = mapped_column(String(50), index=True)
     role: Mapped[str] = mapped_column(String(10))  # human / ai
     content: Mapped[str] = mapped_column(String)
+    conversation_id: Mapped[Optional[str]] = mapped_column(ForeignKey("conversations.id"), nullable=True, index=True)
+    channel: Mapped[Optional[MessageChannel]] = mapped_column(
+        PgEnum(MessageChannel, name="message_channel_enum", create_type=False),
+        nullable=True,
+    )
+    direction: Mapped[Optional[MessageDirection]] = mapped_column(
+        PgEnum(MessageDirection, name="message_direction_enum", create_type=False),
+        nullable=True,
+    )
+    sender_type: Mapped[Optional[MessageSender]] = mapped_column(
+        PgEnum(MessageSender, name="message_sender_enum", create_type=False),
+        nullable=True,
+    )
+    payload: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    display_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
 
 

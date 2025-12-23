@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Helpo Driver</string>
+    <string name="title_activity_main">Helpo Driver</string>
+    <string name="package_name">direct.gastro.helpo.driver</string>
+    <string name="custom_url_scheme">direct.gastro.helpo.driver</string>
+</resources>

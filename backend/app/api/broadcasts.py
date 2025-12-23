@@ -6,7 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_tenant_id
 from app.core.database import get_db
-from app.domain.models import BroadcastCampaign, Customer, Tenant
+from app.core.tenant_settings import get_tenant_settings
+from app.domain.models import BroadcastCampaign, Customer
 from app.worker.marketing import trigger_broadcast
 from app.core.config import settings
 from google.cloud import tasks_v2
@@ -16,8 +17,16 @@ import json
 router = APIRouter()
 
 
+async def _get_feature_flags(db: AsyncSession, tenant_id: str) -> dict:
+    settings_row = await get_tenant_settings(db, tenant_id)
+    return settings_row.feature_flags or {} if settings_row else {}
+
+
 @router.get("/")
 async def list_campaigns(tenant_id: str = Depends(get_current_tenant_id), db: AsyncSession = Depends(get_db)):
+    flags = await _get_feature_flags(db, tenant_id)
+    if flags.get("broadcasts") is False:
+        raise HTTPException(status_code=403, detail="Broadcasts are disabled for this tenant.")
     res = await db.execute(select(BroadcastCampaign).where(BroadcastCampaign.tenant_id == tenant_id))
     campaigns = res.scalars().all()
     return [
@@ -45,6 +54,9 @@ async def create_campaign(
     tenant_id: str = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_db),
 ):
+    flags = await _get_feature_flags(db, tenant_id)
+    if flags.get("broadcasts") is False or flags.get("broadcasts_create") is False:
+        raise HTTPException(status_code=403, detail="Campaign creation is disabled for this tenant.")
     scheduled_dt = None
     if scheduled_for:
         try:
@@ -68,6 +80,9 @@ async def create_campaign(
 
 @router.post("/{campaign_id}/cost-preview")
 async def cost_preview(campaign_id: int, tenant_id: str = Depends(get_current_tenant_id), db: AsyncSession = Depends(get_db)):
+    flags = await _get_feature_flags(db, tenant_id)
+    if flags.get("broadcasts") is False or flags.get("broadcasts_preview") is False:
+        raise HTTPException(status_code=403, detail="Cost preview is disabled for this tenant.")
     campaign = await db.get(BroadcastCampaign, campaign_id)
     if not campaign or campaign.tenant_id != tenant_id:
         raise HTTPException(status_code=404, detail="Campaign not found")
@@ -90,6 +105,9 @@ async def preview_recipients(
     tenant_id: str = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_db),
 ):
+    flags = await _get_feature_flags(db, tenant_id)
+    if flags.get("broadcasts") is False or flags.get("broadcasts_preview") is False:
+        raise HTTPException(status_code=403, detail="Recipient preview is disabled for this tenant.")
     campaign = await db.get(BroadcastCampaign, campaign_id)
     if not campaign or campaign.tenant_id != tenant_id:
         raise HTTPException(status_code=404, detail="Campaign not found")
@@ -115,6 +133,9 @@ async def send_campaign(
     """
     Trigger marketing blast (only opt-in recipients). Uses Cloud Tasks fan-out via worker.
     """
+    flags = await _get_feature_flags(db, tenant_id)
+    if flags.get("broadcasts") is False or flags.get("broadcasts_send") is False:
+        raise HTTPException(status_code=403, detail="Sending broadcasts is disabled for this tenant.")
     campaign = await db.get(BroadcastCampaign, campaign_id)
     if not campaign or campaign.tenant_id != tenant_id:
         raise HTTPException(status_code=404, detail="Campaign not found")

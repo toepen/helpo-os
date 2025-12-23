@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Bot, BrainCircuit, RefreshCw, SendHorizontal, Smartphone } from "lucide-react";
+import { Bot, BrainCircuit, Mic, RefreshCw, SendHorizontal, Smartphone, Square } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -7,11 +7,13 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { useTenantSettings } from "@/hooks/use-tenant-settings";
 
 type BotOutput = {
   type?: string;
   text?: { body?: string };
   image?: { link?: string; caption?: string };
+  audio?: { data?: string };
   interactive?: {
     type?: "button" | "list";
     body?: { text?: string };
@@ -23,12 +25,15 @@ type BotOutput = {
     header?: { text?: string };
   };
   template?: { name?: string };
+  audio?: { id?: string };
 };
 
 type ChatMessage =
   | { id: string; role: "user"; text: string }
+  | { id: string; role: "user"; kind: "audio"; label: string }
   | { id: string; role: "assistant"; kind: "text"; text: string }
   | { id: string; role: "assistant"; kind: "image"; text?: string; imageUrl?: string }
+  | { id: string; role: "assistant"; kind: "audio"; label: string; src?: string }
   | { id: string; role: "assistant"; kind: "buttons"; text: string; buttons: { id: string; title: string }[] }
   | {
       id: string;
@@ -60,8 +65,9 @@ type StateDiff = {
 };
 
 const renderTextWithLinks = (text: string) => {
+  const normalized = text.replace(/🍽️\s*Speisekarte öffnen:\s*/i, "");
   const urlRegex = /(https?:\/\/[^\s]+)/gi;
-  const parts = text.split(urlRegex);
+  const parts = normalized.split(urlRegex);
   return parts.map((part, idx) => {
     if (/^https?:\/\//i.test(part)) {
       const label = part.includes("/s/") ? "🍽️ Speisekarte öffnen" : part;
@@ -102,6 +108,18 @@ const buildMessagesFromOutputs = (outputs: BotOutput[]): ChatMessage[] => {
           kind: "image",
           text: payload.image?.caption,
           imageUrl: payload.image?.link,
+        },
+      ];
+    }
+
+    if (payload.type === "audio") {
+      return [
+        {
+          id: `bot-audio-${idx}-${Date.now()}`,
+          role: "assistant",
+          kind: "audio",
+          label: "Sprachnachricht",
+          src: payload.audio?.data,
         },
       ];
     }
@@ -158,7 +176,14 @@ const buildMessagesFromOutputs = (outputs: BotOutput[]): ChatMessage[] => {
 };
 
 export const BotSimulatorPage = () => {
-  const [sessionId, setSessionId] = useState(() => crypto.randomUUID());
+  const [sessionId, setSessionId] = useState(() => {
+    if (typeof window === "undefined") return crypto.randomUUID();
+    const stored = window.localStorage.getItem("botlab_session_id");
+    if (stored) return stored;
+    const fresh = crypto.randomUUID();
+    window.localStorage.setItem("botlab_session_id", fresh);
+    return fresh;
+  });
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: "welcome",
@@ -167,6 +192,7 @@ export const BotSimulatorPage = () => {
       text: "Hallo! Ich bin dein KI-Assistent. Was möchtest du bestellen?",
     },
   ]);
+  const messagesRef = useRef<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -181,8 +207,28 @@ export const BotSimulatorPage = () => {
     return window.localStorage.getItem("botlab_show_diffs") === "true";
   });
   const lastHistoryTsRef = useRef<number>(0);
+  const seenHistoryRef = useRef<Set<string>>(new Set());
+  const sessionStartRef = useRef<number>(Date.now());
+  const hasHydratedRef = useRef(false);
   const [shopUrl, setShopUrl] = useState<string | null>(null);
   const [showShop, setShowShop] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
+  const { data: settings } = useTenantSettings();
+  const voiceAssistantEnabled = settings?.feature_flags?.voice_assistant !== false;
+  const [voiceTestLog, setVoiceTestLog] = useState<{ id: string; tool: string; result: string }[]>([]);
+  const tomorrowDate = useMemo(() => {
+    const next = new Date();
+    next.setDate(next.getDate() + 1);
+    return next.toISOString().slice(0, 10);
+  }, []);
+  const [voiceTestDate, setVoiceTestDate] = useState(tomorrowDate);
+  const [voiceTestTime, setVoiceTestTime] = useState("18:00");
+  const [voiceTestParty, setVoiceTestParty] = useState(2);
+  const [voiceTestPhone, setVoiceTestPhone] = useState("");
 
   const canSend = input.trim().length > 0 && !isLoading;
 
@@ -191,9 +237,15 @@ export const BotSimulatorPage = () => {
     return debugState.intent || debugState.next_step || "IDLE";
   }, [debugState]);
 
+  const normalizeTs = (value?: string) => {
+    if (!value) return "";
+    if (/Z$|[+-]\d\d:\d\d$/.test(value)) return value;
+    return `${value}Z`;
+  };
+
   const formatRelativeTime = (iso?: string) => {
     if (!iso) return "";
-    const ts = new Date(iso);
+    const ts = new Date(normalizeTs(iso));
     if (Number.isNaN(ts.getTime())) return "";
     const diffMs = Date.now() - ts.getTime();
     const diffSec = Math.max(0, Math.floor(diffMs / 1000));
@@ -239,24 +291,40 @@ export const BotSimulatorPage = () => {
   const sendMessage = async (
     text: string,
     interactive?: { type: "button" | "list"; id: string; title: string },
+    audioPayload?: { base64: string; mime: string },
   ) => {
     const trimmed = text.trim();
-    if (!trimmed) return;
+    if (!trimmed && !audioPayload) return;
     setError(null);
     setIsLoading(true);
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `user-${Date.now()}`,
-        role: "user",
-        text: trimmed,
-      },
-    ]);
+    setMessages((prev) => {
+      if (audioPayload) {
+        return [
+          ...prev,
+          {
+            id: `user-audio-${Date.now()}`,
+            role: "user",
+            kind: "audio",
+            label: "Sprachnachricht",
+          },
+        ];
+      }
+      return [
+        ...prev,
+        {
+          id: `user-${Date.now()}`,
+          role: "user",
+          text: trimmed,
+        },
+      ];
+    });
 
     try {
       const response = await api.post("/api/bot/chat", {
         session_id: sessionId,
         user_message: trimmed,
+        audio_base64: audioPayload?.base64,
+        audio_mime: audioPayload?.mime,
         persona_override: personaOverride.trim() || null,
         interactive: interactive || null,
       });
@@ -285,45 +353,152 @@ export const BotSimulatorPage = () => {
         }
       }
     } catch (err: any) {
-      setError("Antwort konnte nicht geladen werden.");
+      const detail = err?.response?.data?.detail;
+      setError(detail || "Antwort konnte nicht geladen werden.");
     } finally {
       setIsLoading(false);
     }
   };
+
+  const runVoiceTest = async (tool: string) => {
+    setError(null);
+    try {
+      const payload: Record<string, any> = { tool };
+      if (tool === "request_booking") {
+        payload.date = voiceTestDate;
+        payload.time = voiceTestTime;
+        payload.party_size = voiceTestParty;
+        if (voiceTestPhone.trim()) {
+          payload.customer_phone = voiceTestPhone.trim();
+        }
+      }
+      if (tool === "order_status" && voiceTestPhone.trim()) {
+        payload.customer_phone = voiceTestPhone.trim();
+      }
+      const res = await api.post("/api/voice/test", payload);
+      const result = res.data?.result || "OK";
+      setVoiceTestLog((prev) => [
+        { id: `${tool}-${Date.now()}`, tool, result },
+        ...prev.slice(0, 5),
+      ]);
+    } catch (err: any) {
+      setError(err?.response?.data?.detail || "Voice-Test fehlgeschlagen.");
+    }
+  };
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   const loadHistory = async (injectNew: boolean) => {
     try {
       const response = await api.post("/api/bot/history", { session_id: sessionId });
       const entries = response.data?.messages || [];
       setHistoryMessages(entries);
+      if (!injectNew && entries.length && !hasHydratedRef.current) {
+        const hydrated = entries.flatMap((entry: any, idx: number) => {
+          if (entry.role === "human") {
+            return [
+              {
+                id: `history-user-${idx}`,
+                role: "user" as const,
+                text: entry.content,
+              },
+            ];
+          }
+          if (typeof entry.content === "string" && entry.content.startsWith("__buttons__:")) {
+            const raw = entry.content.replace("__buttons__:", "");
+            const buttons = raw.split("||").map((part: string, bIdx: number) => {
+              const [title, id] = part.split("::");
+              return {
+                id: id || `btn-${idx}-${bIdx}`,
+                title: title || "Option",
+              };
+            });
+            return [
+              {
+                id: `history-btn-${idx}`,
+                role: "assistant" as const,
+                kind: "buttons" as const,
+                text: "Bitte auswählen:",
+                buttons,
+              },
+            ];
+          }
+          return [
+            {
+              id: `history-ai-${idx}`,
+              role: "assistant" as const,
+              kind: "text" as const,
+              text: entry.content,
+            },
+          ];
+        });
+        setMessages(hydrated);
+        hasHydratedRef.current = true;
+      }
       if (entries.length) {
         const latestTs = Math.max(
-          ...entries.map((m: any) => (m.ts ? new Date(m.ts).getTime() : 0)),
+          ...entries.map((m: any) => (m.ts ? new Date(normalizeTs(m.ts)).getTime() : 0)),
         );
-        if (!lastHistoryTsRef.current) {
-          lastHistoryTsRef.current = latestTs;
-          return;
-        }
+        const baseline = lastHistoryTsRef.current || sessionStartRef.current;
         if (injectNew) {
           const fresh = entries.filter(
             (m: any) =>
               m.role === "ai" &&
               m.ts &&
-              new Date(m.ts).getTime() > lastHistoryTsRef.current,
+              new Date(normalizeTs(m.ts)).getTime() > baseline,
           );
           if (fresh.length) {
-            setMessages((prev) => [
-              ...prev,
-              ...fresh.map((m: any, idx: number) => ({
-                id: `history-ai-${Date.now()}-${idx}`,
-                role: "assistant" as const,
-                kind: "text" as const,
-                text: m.content,
-              })),
-            ]);
+            const existingTexts = new Set(
+              messagesRef.current
+                .filter((m) => m.role === "assistant" && "text" in m)
+                .map((m: any) => m.text),
+            );
+            const unique = fresh.filter((m: any) => {
+              const key = `${m.ts || ""}:${m.content || ""}`;
+              if (seenHistoryRef.current.has(key)) return false;
+              if (existingTexts.has(m.content)) return false;
+              seenHistoryRef.current.add(key);
+              return true;
+            });
+            if (unique.length) {
+              setMessages((prev) => [
+                ...prev,
+                ...unique.flatMap((m: any, idx: number) => {
+                  if (typeof m.content === "string" && m.content.startsWith("__buttons__:")) {
+                    const raw = m.content.replace("__buttons__:", "");
+                    const buttons = raw.split("||").map((part: string, bIdx: number) => {
+                      const [title, id] = part.split("::");
+                      return {
+                        id: id || `btn-${idx}-${bIdx}`,
+                        title: title || "Option",
+                      };
+                    });
+                    return [
+                      {
+                        id: `history-btn-${Date.now()}-${idx}`,
+                        role: "assistant" as const,
+                        kind: "buttons" as const,
+                        text: "Bitte auswählen:",
+                        buttons,
+                      },
+                    ];
+                  }
+                  return [
+                    {
+                      id: `history-ai-${Date.now()}-${idx}`,
+                      role: "assistant" as const,
+                      kind: "text" as const,
+                      text: m.content,
+                    },
+                  ];
+                }),
+              ]);
+            }
           }
         }
-        lastHistoryTsRef.current = Math.max(lastHistoryTsRef.current, latestTs);
+        lastHistoryTsRef.current = Math.max(baseline, latestTs);
       }
     } catch (err: any) {
       setError("Verlauf konnte nicht geladen werden.");
@@ -345,6 +520,84 @@ export const BotSimulatorPage = () => {
     await sendMessage(value);
   };
 
+  const toBase64 = (blob: Blob): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const result = reader.result;
+        if (typeof result === "string") {
+          const [, base64] = result.split(",", 2);
+          resolve(base64 || "");
+        } else {
+          reject(new Error("Invalid audio payload"));
+        }
+      };
+      reader.onerror = () => reject(new Error("Audio read failed"));
+      reader.readAsDataURL(blob);
+    });
+
+  const startRecording = async () => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setError("Audio-Aufnahme wird in diesem Browser nicht unterstützt.");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      recordChunksRef.current = [];
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) {
+          recordChunksRef.current.push(event.data);
+        }
+      };
+      recorder.onstop = async () => {
+        const blob = new Blob(recordChunksRef.current, { type: recorder.mimeType || "audio/webm" });
+        recordChunksRef.current = [];
+        stream.getTracks().forEach((track) => track.stop());
+        if (recordTimerRef.current) {
+          window.clearInterval(recordTimerRef.current);
+          recordTimerRef.current = null;
+        }
+        setRecordSeconds(0);
+        try {
+          const base64 = await toBase64(blob);
+          await sendMessage("", undefined, { base64, mime: blob.type || "audio/webm" });
+        } catch (err) {
+          setError("Sprachnachricht konnte nicht gesendet werden.");
+        }
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsRecording(true);
+      setRecordSeconds(0);
+      if (recordTimerRef.current) {
+        window.clearInterval(recordTimerRef.current);
+      }
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordSeconds((prev) => prev + 1);
+      }, 1000);
+    } catch (err) {
+      setError("Mikrofonzugriff wurde blockiert.");
+    }
+  };
+
+  const stopRecording = () => {
+    mediaRecorderRef.current?.stop();
+    setIsRecording(false);
+  };
+
+  const cancelRecording = () => {
+    if (recordTimerRef.current) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    setRecordSeconds(0);
+    recordChunksRef.current = [];
+    mediaRecorderRef.current?.stop();
+    mediaRecorderRef.current = null;
+    setIsRecording(false);
+  };
+
   const resetSession = async () => {
     const newSession = crypto.randomUUID();
     try {
@@ -353,6 +606,9 @@ export const BotSimulatorPage = () => {
       // ignore
     }
     setSessionId(newSession);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem("botlab_session_id", newSession);
+    }
     setMessages([
       {
         id: "welcome",
@@ -370,6 +626,11 @@ export const BotSimulatorPage = () => {
     setShowDiffs(false);
     setShopUrl(null);
     setShowShop(false);
+    setVoiceTestLog([]);
+    lastHistoryTsRef.current = 0;
+    seenHistoryRef.current = new Set();
+    sessionStartRef.current = Date.now();
+    hasHydratedRef.current = false;
   };
 
   useEffect(() => {
@@ -380,16 +641,26 @@ export const BotSimulatorPage = () => {
   }, [showHistory, sessionId]);
 
   useEffect(() => {
-    loadHistory(true);
+    loadHistory(false);
     const interval = setInterval(() => loadHistory(true), 2500);
     return () => clearInterval(interval);
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem("botlab_session_id", sessionId);
+    }
+  }, [sessionId]);
+
+  useEffect(() => {
+    hasHydratedRef.current = false;
   }, [sessionId]);
 
   return (
     <div className="flex flex-col gap-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Bot Simulator</h1>
+          <h1 className="text-base font-medium text-slate-900">Bot Simulator</h1>
           <p className="text-sm text-slate-500">Teste Antworten, Flows und Persona im sicheren Sandbox-Modus.</p>
         </div>
         <Button variant="outline" className="gap-2" onClick={resetSession}>
@@ -407,18 +678,30 @@ export const BotSimulatorPage = () => {
                 <Bot className="w-4 h-4" />
               </div>
               <div>
-                <p className="text-sm font-semibold">Dein Shop Bot</p>
+                <p className="text-sm font-medium">Dein Shop Bot</p>
                 <p className="text-[11px] text-white/70">Simulator</p>
               </div>
             </div>
 
             <div className="flex-1 bg-[#E5DDD5] p-4 overflow-y-auto space-y-3">
               {messages.map((message) => {
-                if (message.role === "user") {
+                if (message.role === "user" && "text" in message) {
                   return (
                     <div key={message.id} className="flex justify-end">
                       <div className="max-w-[80%] rounded-lg bg-[#DCF8C6] text-slate-900 px-3 py-2 text-sm shadow">
                         {message.text}
+                      </div>
+                    </div>
+                  );
+                }
+                if (message.role === "user" && message.kind === "audio") {
+                  return (
+                    <div key={message.id} className="flex justify-end">
+                      <div className="max-w-[80%] rounded-lg bg-[#DCF8C6] text-slate-900 px-3 py-2 text-sm shadow">
+                        <div className="flex items-center gap-2 text-slate-700">
+                          <span className="inline-flex h-2.5 w-2.5 rounded-full bg-emerald-600" />
+                          <span className="text-xs font-medium">{message.label}</span>
+                        </div>
                       </div>
                     </div>
                   );
@@ -465,7 +748,7 @@ export const BotSimulatorPage = () => {
                       <div className="max-w-[82%] rounded-lg bg-white px-3 py-2 text-sm shadow space-y-2">
                         <p>{message.text}</p>
                         <div className="rounded-md border border-slate-200 bg-slate-50 p-2">
-                          <p className="text-xs font-semibold text-slate-700 mb-2">
+                          <p className="text-xs font-medium text-slate-700 mb-2">
                             {message.header || "Auswahl"}
                           </p>
                           <div className="grid gap-2">
@@ -478,12 +761,32 @@ export const BotSimulatorPage = () => {
                                 )}
                                 onClick={() => sendMessage(row.title, { type: "list", id: row.id, title: row.title })}
                               >
-                                <p className="text-sm font-semibold">{row.title}</p>
+                                <p className="text-sm font-medium">{row.title}</p>
                                 {row.description ? <p className="text-xs text-slate-500">{row.description}</p> : null}
                               </button>
                             ))}
                           </div>
                         </div>
+                      </div>
+                    </div>
+                  );
+                }
+
+                if (message.kind === "audio") {
+                  return (
+                    <div key={message.id} className="flex justify-start">
+                      <div className="max-w-[82%] rounded-lg bg-white px-3 py-2 text-sm shadow">
+                        <div className="flex items-center gap-2 text-slate-700">
+                          <span className="inline-flex h-2.5 w-2.5 rounded-full bg-emerald-500" />
+                          <span className="text-xs font-medium">{message.label}</span>
+                        </div>
+                        {message.src ? (
+                          <audio className="mt-2 w-full" controls src={message.src}>
+                            Dein Browser unterstützt keine Audio-Ausgabe.
+                          </audio>
+                        ) : (
+                          <p className="text-[11px] text-slate-500 mt-1">Audio wurde nicht geladen.</p>
+                        )}
                       </div>
                     </div>
                   );
@@ -503,6 +806,31 @@ export const BotSimulatorPage = () => {
             </div>
 
             <div className="p-3 bg-white border-t flex gap-2">
+              <Button
+                type="button"
+                size="icon"
+                variant="outline"
+                className={cn("rounded-full", isRecording ? "border-emerald-500 text-emerald-600" : "")}
+                onClick={isRecording ? stopRecording : startRecording}
+                disabled={isLoading}
+              >
+                {isRecording ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+              </Button>
+              {isRecording ? (
+                <div className="flex items-center gap-2 px-2">
+                  <span className="inline-flex h-2 w-2 rounded-full bg-rose-500 animate-pulse" />
+                  <span className="text-xs text-slate-600 font-medium">{recordSeconds}s</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="text-xs text-slate-500 hover:text-slate-700"
+                    onClick={cancelRecording}
+                  >
+                    Abbrechen
+                  </Button>
+                </div>
+              ) : null}
               <Input
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
@@ -526,7 +854,7 @@ export const BotSimulatorPage = () => {
           <Card className="p-5">
             <div className="flex items-center justify-between mb-3">
               <div>
-                <p className="text-sm font-semibold text-slate-900">Mini‑Katalog</p>
+                <p className="text-sm font-medium text-slate-900">Mini‑Katalog</p>
                 <p className="text-xs text-slate-500">Öffnet automatisch bei Link im Chat.</p>
               </div>
               <div className="flex gap-2">
@@ -558,18 +886,18 @@ export const BotSimulatorPage = () => {
           </Card>
 
           <Card className="p-5">
-            <div className="flex items-center gap-2 text-slate-900 font-semibold mb-4">
+            <div className="flex items-center gap-2 text-slate-900 font-medium mb-4">
               <BrainCircuit className="w-5 h-5 text-emerald-600" />
               Debug Console
             </div>
 
             <div className="space-y-5">
               <div>
-                <label className="text-xs font-semibold text-slate-500 uppercase">System Prompt (Live)</label>
+                <label className="text-xs font-medium text-slate-500 uppercase">System Prompt (Live)</label>
                 <Textarea
                   value={personaOverride}
                   onChange={(e) => setPersonaOverride(e.target.value)}
-                  className="mt-2 h-28 text-xs font-mono bg-slate-50"
+                  className="mt-2 h-28 text-xs bg-slate-50"
                 />
                 <p className="text-[11px] text-slate-400 mt-1">
                   Änderungen gelten nur für diesen Testlauf und werden nicht gespeichert.
@@ -577,14 +905,14 @@ export const BotSimulatorPage = () => {
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-slate-500 uppercase">Aktueller Intent</label>
+                <label className="text-xs font-medium text-slate-500 uppercase">Aktueller Intent</label>
                 <div className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
                   {lastStep}
                 </div>
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-slate-500 uppercase">Extrahierte Daten</label>
+                <label className="text-xs font-medium text-slate-500 uppercase">Extrahierte Daten</label>
                 <div className="mt-2 space-y-2 text-xs text-slate-700">
                   <div className="flex items-center justify-between">
                     <span>Warenkorb</span>
@@ -642,7 +970,7 @@ export const BotSimulatorPage = () => {
 
               <div>
                 <div className="flex items-center justify-between">
-                  <label className="text-xs font-semibold text-slate-500 uppercase">State-Änderungen</label>
+                  <label className="text-xs font-medium text-slate-500 uppercase">State-Änderungen</label>
                   <Button
                     variant="secondary"
                     size="sm"
@@ -681,7 +1009,7 @@ export const BotSimulatorPage = () => {
           </Card>
 
           <Card className="p-5">
-            <div className="flex items-center gap-2 text-slate-900 font-semibold mb-3">
+            <div className="flex items-center gap-2 text-slate-900 font-medium mb-3">
               <Smartphone className="w-5 h-5 text-slate-600" />
               Letzte Agent-Ausgaben
             </div>
@@ -702,7 +1030,7 @@ export const BotSimulatorPage = () => {
           <Card className="p-5">
             <div className="flex items-center justify-between mb-3">
               <div>
-                <p className="text-sm font-semibold text-slate-900">Verlauf</p>
+                <p className="text-sm font-medium text-slate-900">Verlauf</p>
                 <p className="text-xs text-slate-500">Auto-Refresh alle 2,5 Sek.</p>
               </div>
               <div className="flex gap-2">
@@ -734,6 +1062,70 @@ export const BotSimulatorPage = () => {
               <p className="text-xs text-slate-500">Verlauf ist ausgeblendet.</p>
             )}
           </Card>
+
+          {voiceAssistantEnabled ? (
+            <Card className="p-5">
+            <div className="flex items-center justify-between mb-3">
+              <div>
+                <p className="text-sm font-medium text-slate-900">Telefon‑Assistent Tests</p>
+                <p className="text-xs text-slate-500">Simuliere ElevenLabs‑Tools ohne Anruf.</p>
+              </div>
+            </div>
+            <div className="grid gap-3 md:grid-cols-2">
+              <div className="space-y-2">
+                <label className="text-xs font-medium text-slate-500 uppercase">Datum</label>
+                <Input type="date" value={voiceTestDate} onChange={(e) => setVoiceTestDate(e.target.value)} />
+              </div>
+              <div className="space-y-2">
+                <label className="text-xs font-medium text-slate-500 uppercase">Uhrzeit</label>
+                <Input type="time" value={voiceTestTime} onChange={(e) => setVoiceTestTime(e.target.value)} />
+              </div>
+              <div className="space-y-2">
+                <label className="text-xs font-medium text-slate-500 uppercase">Personen</label>
+                <Input
+                  type="number"
+                  min={1}
+                  value={voiceTestParty}
+                  onChange={(e) => setVoiceTestParty(Number(e.target.value || 1))}
+                />
+              </div>
+              <div className="space-y-2">
+                <label className="text-xs font-medium text-slate-500 uppercase">Telefon (optional)</label>
+                <Input
+                  placeholder="z.B. 49123456789"
+                  value={voiceTestPhone}
+                  onChange={(e) => setVoiceTestPhone(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="mt-4 grid gap-2 md:grid-cols-2">
+              <Button variant="secondary" onClick={() => runVoiceTest("menu_link")}>
+                Menü‑Link testen
+              </Button>
+              <Button variant="secondary" onClick={() => runVoiceTest("request_booking")}>
+                Termin anfragen
+              </Button>
+              <Button variant="secondary" onClick={() => runVoiceTest("order_status")}>
+                Status prüfen
+              </Button>
+              <Button variant="secondary" onClick={() => runVoiceTest("handover")}>
+                Handover testen
+              </Button>
+            </div>
+            <div className="mt-4 space-y-2">
+              {voiceTestLog.length === 0 ? (
+                <p className="text-xs text-slate-500">Noch keine Tests ausgeführt.</p>
+              ) : (
+                voiceTestLog.map((entry) => (
+                  <div key={entry.id} className="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                    <p className="text-[10px] uppercase text-slate-400">{entry.tool}</p>
+                    <p className="text-xs text-slate-700">{entry.result}</p>
+                  </div>
+                ))
+              )}
+            </div>
+          </Card>
+          ) : null}
         </div>
       </div>
 

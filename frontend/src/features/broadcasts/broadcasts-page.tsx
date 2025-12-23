@@ -1,11 +1,14 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { PageToolbar } from "@/components/layout/page-toolbar";
+import { Megaphone, SendHorizontal } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { api } from "@/lib/api";
 import { Loader2, Send, Users, Target, Wallet2, CheckCircle, Eye } from "lucide-react";
 import { OptOutBanner } from "./optout-banner";
+import { useTenantSettings } from "@/hooks/use-tenant-settings";
 
 type Campaign = {
   id: number;
@@ -20,6 +23,7 @@ type Campaign = {
 };
 
 export const BroadcastsPage = () => {
+  const { data: settings } = useTenantSettings();
   const qc = useQueryClient();
   const [name, setName] = useState("");
   const [template, setTemplate] = useState("");
@@ -67,6 +71,22 @@ export const BroadcastsPage = () => {
 
   return (
     <div className="space-y-6">
+      <PageToolbar
+        title="Broadcasts"
+        subtitle="Nachrichten planen und an Kunden senden."
+        actions={
+          <>
+            <Button size="sm" variant="secondary">
+              <Megaphone className="h-4 w-4 mr-2" />
+              Vorlage
+            </Button>
+            <Button size="sm" variant="primary">
+              <SendHorizontal className="h-4 w-4 mr-2" />
+              Senden
+            </Button>
+          </>
+        }
+      />
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-black text-slate-900">Marketing Blasts</h1>
@@ -78,34 +98,44 @@ export const BroadcastsPage = () => {
         <CardHeader>
           <CardTitle>Neue Kampagne</CardTitle>
         </CardHeader>
-        <CardContent className="space-y-3">
-          <OptOutBanner />
-          <div className="grid md:grid-cols-3 gap-3">
-            <Input placeholder="Interner Name" value={name} onChange={(e) => setName(e.target.value)} />
-            <Input placeholder="Template Name (Meta approved)" value={template} onChange={(e) => setTemplate(e.target.value)} />
-            <select
-              className="border rounded px-3 py-2 text-sm text-slate-700"
-              value={audience}
-              onChange={(e) => setAudience(e.target.value)}
-            >
-              <option value="ALL">Alle Opt-ins</option>
-              <option value="LOST_CUSTOMERS">Vermisste Kunden (30+ Tage)</option>
-            </select>
-            <div className="flex flex-col text-sm text-slate-700">
-              <label className="text-xs text-slate-500 mb-1">Später senden?</label>
-              <input
-                type="datetime-local"
-                className="border rounded px-3 py-2 text-sm"
-                value={scheduledFor}
-                onChange={(e) => setScheduledFor(e.target.value)}
+        {(settings?.feature_flags?.broadcasts_create ?? true) ? (
+          <CardContent className="space-y-3">
+            <OptOutBanner />
+            <div className="grid md:grid-cols-3 gap-3">
+              <Input placeholder="Interner Name" value={name} onChange={(e) => setName(e.target.value)} />
+              <Input
+                placeholder="Template Name (Meta approved)"
+                value={template}
+                onChange={(e) => setTemplate(e.target.value)}
               />
+              <select
+                className="border rounded px-3 py-2 text-sm text-slate-700"
+                value={audience}
+                onChange={(e) => setAudience(e.target.value)}
+              >
+                <option value="ALL">Alle Opt-ins</option>
+                <option value="LOST_CUSTOMERS">Vermisste Kunden (30+ Tage)</option>
+              </select>
+              <div className="flex flex-col text-sm text-slate-700">
+                <label className="text-xs text-slate-500 mb-1">Später senden?</label>
+                <input
+                  type="datetime-local"
+                  className="border rounded px-3 py-2 text-sm"
+                  value={scheduledFor}
+                  onChange={(e) => setScheduledFor(e.target.value)}
+                />
+              </div>
             </div>
-          </div>
-          <Button onClick={() => createCampaign.mutate()} disabled={createCampaign.isPending || !name || !template}>
-            {createCampaign.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-            Speichern
-          </Button>
-        </CardContent>
+            <Button
+              variant="primary"
+              onClick={() => createCampaign.mutate()}
+              disabled={createCampaign.isPending || !name || !template}
+            >
+              {createCampaign.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
+              Speichern
+            </Button>
+          </CardContent>
+        ) : null}
       </Card>
 
       <div className="grid md:grid-cols-2 gap-4">
@@ -140,39 +170,45 @@ export const BroadcastsPage = () => {
                   <CheckCircle className="h-4 w-4 text-green-600" /> Gesendet: {c.sent_count}
                 </div>
                 <div className="flex gap-2 flex-wrap">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={async () => {
-                      const res = await previewCost.mutateAsync(c.id);
-                      alert(`Empfänger: ${res.recipients}, Kosten: ${res.cost_eur}€`);
-                    }}
-                  >
-                    <Target className="h-4 w-4 mr-1" /> Kosten anzeigen
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={async () => {
-                      const res = await previewRecipients.mutateAsync(c.id);
-                      alert(
-                        `Erste ${res.limit} Empfänger:\n` +
-                          (res.recipients || [])
-                            .map((r: any) => `${r.name || "Unbekannt"} (${r.phone})`)
-                            .join("\n"),
-                      );
-                    }}
-                  >
-                    <Eye className="h-4 w-4 mr-1" /> Empfänger ansehen
-                  </Button>
-                  <Button
-                    size="sm"
-                    onClick={() => sendMutation.mutate(c.id)}
-                    disabled={sending === c.id}
-                  >
-                    {sending === c.id ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Send className="h-4 w-4 mr-1" />}
-                    Senden
-                  </Button>
+                  {(settings?.feature_flags?.broadcasts_preview ?? true) ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={async () => {
+                        const res = await previewCost.mutateAsync(c.id);
+                        alert(`Empfänger: ${res.recipients}, Kosten: ${res.cost_eur}€`);
+                      }}
+                    >
+                      <Target className="h-4 w-4 mr-1" /> Kosten anzeigen
+                    </Button>
+                  ) : null}
+                  {(settings?.feature_flags?.broadcasts_preview ?? true) ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={async () => {
+                        const res = await previewRecipients.mutateAsync(c.id);
+                        alert(
+                          `Erste ${res.limit} Empfänger:\n` +
+                            (res.recipients || [])
+                              .map((r: any) => `${r.name || "Unbekannt"} (${r.phone})`)
+                              .join("\n"),
+                        );
+                      }}
+                    >
+                      <Eye className="h-4 w-4 mr-1" /> Empfänger ansehen
+                    </Button>
+                  ) : null}
+                  {(settings?.feature_flags?.broadcasts_send ?? true) ? (
+                    <Button size="sm" onClick={() => sendMutation.mutate(c.id)} disabled={sending === c.id}>
+                      {sending === c.id ? (
+                        <Loader2 className="h-4 w-4 animate-spin mr-2" />
+                      ) : (
+                        <Send className="h-4 w-4 mr-1" />
+                      )}
+                      Senden
+                    </Button>
+                  ) : null}
                 </div>
                 <div className="text-xs text-slate-500">
                   Jeder Marketing-Template muss einen Unsubscribe-Button enthalten ("unsubscribe" reply).
