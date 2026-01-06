@@ -101,3 +101,6 @@ var/
 .installed.cfg
 *.egg
 MANIFEST
+
+backend/storage/
+A*.md
