@@ -104,3 +104,4 @@ MANIFEST
 
 backend/storage/
 A*.md
+!/frontend/src/lib/
