@@ -22,6 +22,7 @@ from app.core.appointments import (
 from app.core.appointments import get_appointment_copy
 from app.core.order_utils import ensure_order_code
 from app.core.redis import set_shop_draft, get_shop_draft, get_driver_location
+from app.core.geo import resolve_delivery_target
 from app.core.payments import build_payment_gateway
 from app.domain.models import Appointment, MenuItem, Order, OrderItem, PaymentStatus, Tenant, OrderType, Review
 from app.agent.tools import get_tenant_settings, set_customer_last_order_summary, get_menu_number_map, hash_phone
@@ -99,6 +100,49 @@ class DraftRequest(BaseModel):
     order_type: Optional[str] = None
     requested_time: Optional[str] = None
     payment_method: Optional[str] = None
+
+
+class AddressValidationRequest(BaseModel):
+    tenant_id: str
+    address: Optional[str] = None
+    address_location: Optional[dict] = None
+    order_type: Optional[str] = None
+
+
+class AddressValidationResponse(BaseModel):
+    valid: bool
+    reason: Optional[str] = None
+    address: Optional[str] = None
+    lat: Optional[float] = None
+    lng: Optional[float] = None
+    distance_km: Optional[float] = None
+
+
+async def _validate_delivery_address(payload: DraftRequest, tenant: Tenant) -> dict | None:
+    order_type = payload.order_type or OrderType.DELIVERY.value
+    if order_type != OrderType.DELIVERY.value:
+        return None
+    if not payload.address and not payload.address_location:
+        raise HTTPException(status_code=400, detail="Missing delivery address")
+    if tenant.lat is None or tenant.lng is None:
+        return None
+    input_data: dict | str
+    if payload.address_location and payload.address_location.get("lat") is not None:
+        input_data = {
+            "latitude": payload.address_location.get("lat"),
+            "longitude": payload.address_location.get("lng"),
+        }
+    else:
+        input_data = payload.address or ""
+    tenant_config = {
+        "lat": tenant.lat,
+        "lng": tenant.lng,
+        "delivery_radius_km": tenant.delivery_radius_km or 0,
+    }
+    result = await resolve_delivery_target(input_data, tenant_config)
+    if not result.get("valid"):
+        raise HTTPException(status_code=400, detail=result.get("reason") or "Lieferadresse ungueltig.")
+    return result
 
 
 class DraftResponse(BaseModel):
@@ -580,6 +624,44 @@ async def get_shop_draft_payload(token: str):
     return DraftPayloadResponse(payload=payload)
 
 
+@router.post("/shop/validate-address", response_model=AddressValidationResponse)
+async def validate_shop_address(payload: AddressValidationRequest, db: AsyncSession = Depends(get_db)):
+    tenant = await db.get(Tenant, payload.tenant_id)
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    order_type = payload.order_type or OrderType.DELIVERY.value
+    if order_type != OrderType.DELIVERY.value:
+        return AddressValidationResponse(valid=True)
+    if not payload.address and not payload.address_location:
+        return AddressValidationResponse(valid=False, reason="Adresse fehlt.")
+    if tenant.lat is None or tenant.lng is None:
+        return AddressValidationResponse(valid=False, reason="Liefergebiet nicht konfiguriert.")
+    input_data: dict | str
+    if payload.address_location and payload.address_location.get("lat") is not None:
+        input_data = {
+            "latitude": payload.address_location.get("lat"),
+            "longitude": payload.address_location.get("lng"),
+        }
+    else:
+        input_data = payload.address or ""
+    tenant_config = {
+        "lat": tenant.lat,
+        "lng": tenant.lng,
+        "delivery_radius_km": tenant.delivery_radius_km or 0,
+    }
+    result = await resolve_delivery_target(input_data, tenant_config)
+    if not result.get("valid"):
+        return AddressValidationResponse(valid=False, reason=result.get("reason"))
+    coords = result.get("coords") or ()
+    return AddressValidationResponse(
+        valid=True,
+        address=result.get("address") or payload.address,
+        lat=coords[0] if len(coords) > 0 else None,
+        lng=coords[1] if len(coords) > 1 else None,
+        distance_km=result.get("distance"),
+    )
+
+
 @router.post("/shop/checkout", response_model=CheckoutResponse)
 async def create_shop_checkout(payload: CheckoutRequest, db: AsyncSession = Depends(get_db)):
     if not payload.items:
@@ -587,6 +669,13 @@ async def create_shop_checkout(payload: CheckoutRequest, db: AsyncSession = Depe
     tenant = await db.get(Tenant, payload.tenant_id)
     if not tenant:
         raise HTTPException(status_code=404, detail="Tenant not found")
+
+    address_check = await _validate_delivery_address(payload, tenant)
+    if address_check:
+        payload.address = address_check.get("address") or payload.address
+        coords = address_check.get("coords")
+        if coords and len(coords) >= 2:
+            payload.address_location = {"lat": coords[0], "lng": coords[1]}
 
     item_ids = [it.id for it in payload.items]
     result = await db.execute(
@@ -777,6 +866,13 @@ async def submit_shop_order(payload: DraftRequest, db: AsyncSession = Depends(ge
     tenant = await db.get(Tenant, payload.tenant_id)
     if not tenant:
         raise HTTPException(status_code=404, detail="Tenant not found")
+
+    address_check = await _validate_delivery_address(payload, tenant)
+    if address_check:
+        payload.address = address_check.get("address") or payload.address
+        coords = address_check.get("coords")
+        if coords and len(coords) >= 2:
+            payload.address_location = {"lat": coords[0], "lng": coords[1]}
 
     item_ids = [it.id for it in payload.items]
     result = await db.execute(

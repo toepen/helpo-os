@@ -1,20 +1,24 @@
 import json
-import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
-from google.cloud import storage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
 from app.core.database import AsyncSession, get_db
 from app.core.tenant_settings import get_tenant_settings, get_or_create_tenant_settings
+from app.core.vertical_config import filter_feature_flags_for_business_type
 from app.api.deps import get_current_tenant_id
-from app.domain.models import MenuItem, MenuModifier
+from app.domain.models import MenuItem, MenuModifier, Tenant
 from app.domain.schemas import MenuItemCreate, MenuItemUpdate
+from app.core.storage import store_upload
 
 router = APIRouter()
-storage_client = storage.Client()
+
+def _clip(value: str | None, max_len: int) -> str | None:
+    if value is None:
+        return None
+    text = str(value)
+    return text if len(text) <= max_len else text[: max_len - 1] + "…"
 
 async def _ensure_menu_enabled(db: AsyncSession, tenant_id: str) -> None:
     settings_row = await get_tenant_settings(db, tenant_id)
@@ -41,6 +45,7 @@ async def list_menu_items(
             "image_url": item.image_url,
             "is_available": item.is_available,
             "allergens": item.allergens or [],
+            "allergens_text": item.allergens_text,
             "dietary_tags": item.dietary_tags or [],
             "chef_notes": item.chef_notes or "",
             "is_alcohol": item.is_alcohol,
@@ -55,6 +60,7 @@ async def create_menu_item(
     price_eur: float = Form(...),
     category: str = Form("Allgemein"),
     description: str | None = Form(None),
+    allergens_text: str | None = Form(None),
     file: UploadFile | None = File(None),
     tenant_id: str = Depends(get_current_tenant_id),
     db: AsyncSession = Depends(get_db),
@@ -66,19 +72,16 @@ async def create_menu_item(
     image_url = None
 
     if file:
-        bucket = storage_client.bucket(settings.GCS_BUCKET_NAME)
-        blob_name = f"{tenant_id}/{uuid.uuid4()}-{file.filename}"
-        blob = bucket.blob(blob_name)
-        blob.upload_from_file(file.file, content_type=file.content_type)
-        image_url = blob.public_url
+        image_url = await store_upload(file, prefix=f"menus/{tenant_id}/items")
 
     new_item = MenuItem(
         tenant_id=tenant_id,
-        name=name,
-        category=category,
-        description=description,
+        name=_clip(name, 100) or "",
+        category=_clip(category, 50) or "Allgemein",
+        description=_clip(description, 255),
         price_cents=int(price_eur * 100),
         image_url=image_url,
+        allergens_text=_clip(allergens_text, 255),
     )
 
     db.add(new_item)
@@ -86,6 +89,17 @@ async def create_menu_item(
     await db.refresh(new_item)
 
     return {"status": "created", "id": new_item.id}
+
+
+@router.post("/item-image")
+async def upload_menu_item_image(
+    file: UploadFile = File(...),
+    tenant_id: str = Depends(get_current_tenant_id),
+    db: AsyncSession = Depends(get_db),
+):
+    await _ensure_menu_enabled(db, tenant_id)
+    image_url = await store_upload(file, prefix=f"menus/{tenant_id}/items")
+    return {"image_url": image_url}
 
 
 @router.patch("/items/{item_id}/stock")
@@ -124,27 +138,45 @@ async def update_menu_item(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item not found")
 
     if payload.name is not None:
-        item.name = payload.name
+        item.name = _clip(payload.name, 100) or ""
     if payload.category is not None:
-        item.category = payload.category
+        item.category = _clip(payload.category, 50) or "Allgemein"
     if payload.description is not None:
-        item.description = payload.description
+        item.description = _clip(payload.description, 255)
     if payload.price_cents is not None:
         item.price_cents = payload.price_cents
     if payload.image_url is not None:
-        item.image_url = payload.image_url
+        item.image_url = _clip(payload.image_url, 2048)
     if payload.allergens is not None:
         item.allergens = list(payload.allergens)
+    if payload.allergens_text is not None:
+        item.allergens_text = _clip(payload.allergens_text, 255)
     if payload.dietary_tags is not None:
         item.dietary_tags = list(payload.dietary_tags)
     if payload.chef_notes is not None:
-        item.chef_notes = payload.chef_notes
+        item.chef_notes = _clip(payload.chef_notes, 500)
     if payload.is_alcohol is not None:
         item.is_alcohol = payload.is_alcohol
 
     await db.commit()
     await db.refresh(item)
     return {"status": "updated", "id": item.id}
+
+
+@router.delete("/items/{item_id}")
+async def delete_menu_item(
+    item_id: int,
+    tenant_id: str = Depends(get_current_tenant_id),
+    db: AsyncSession = Depends(get_db),
+):
+    await _ensure_menu_enabled(db, tenant_id)
+    result = await db.execute(select(MenuItem).where(MenuItem.id == item_id, MenuItem.tenant_id == tenant_id))
+    item = result.scalar_one_or_none()
+    if not item:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item not found")
+    await db.delete(item)
+    await db.commit()
+    return {"status": "deleted", "id": item_id}
 
 
 @router.post("/batch", status_code=status.HTTP_201_CREATED)
@@ -166,14 +198,14 @@ async def batch_create_menu_items(
             price_cents = 0
         new_item = MenuItem(
             tenant_id=tenant_id,
-            name=data.get("name", ""),
-            category=data.get("category", "Allgemein"),
-            description=data.get("description"),
+            name=_clip(data.get("name", ""), 100) or "",
+            category=_clip(data.get("category", "Allgemein"), 50) or "Allgemein",
+            description=_clip(data.get("description"), 255),
             price_cents=price_cents,
-            image_url=data.get("image_url"),
+            image_url=_clip(data.get("image_url"), 2048),
             allergens=data.get("allergens") or [],
             dietary_tags=data.get("dietary_tags") or [],
-            chef_notes=data.get("chef_notes"),
+            chef_notes=_clip(data.get("chef_notes"), 500),
             is_alcohol=bool(data.get("is_alcohol", False)),
         )
         db.add(new_item)
@@ -188,6 +220,9 @@ async def get_settings(
     db: AsyncSession = Depends(get_db),
 ):
     settings_obj = await get_or_create_tenant_settings(db, tenant_id)
+    tenant = await db.get(Tenant, tenant_id)
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
     if settings_obj.feature_flags and settings_obj.feature_flags.get("settings_access") is False:
         raise HTTPException(status_code=403, detail="Settings access disabled for this tenant.")
     return {
@@ -219,6 +254,20 @@ async def get_settings(
         "vat_rate_percent": settings_obj.vat_rate_percent if settings_obj.vat_rate_percent is not None else 19.0,
         "feature_flags": settings_obj.feature_flags or {},
         "ui_theme": settings_obj.ui_theme or {},
+        "entitlements": settings_obj.entitlements or {},
+        "menu_source": settings_obj.menu_source or {},
+        "data_region": settings_obj.data_region,
+        "message_storage_mode": settings_obj.message_storage_mode or "redacted",
+        "message_retention_days": settings_obj.message_retention_days or 30,
+        "consent_policy_url": settings_obj.consent_policy_url,
+        "consent_policy_version": settings_obj.consent_policy_version,
+        "consent_require_whatsapp": settings_obj.consent_require_whatsapp,
+        "consent_require_llm_text": settings_obj.consent_require_llm_text,
+        "consent_require_llm_voice": settings_obj.consent_require_llm_voice,
+        "consent_require_llm_vision": settings_obj.consent_require_llm_vision,
+        "consent_admin_accepted_at": settings_obj.consent_admin_accepted_at.isoformat()
+        if settings_obj.consent_admin_accepted_at
+        else None,
     }
 
 
@@ -259,6 +308,14 @@ async def update_settings(
     minimum_order_cents: int = Form(0),
     delivery_fee_cents: int = Form(0),
     vat_rate_percent: float = Form(19.0),
+    message_storage_mode: str = Form("redacted"),
+    message_retention_days: int = Form(30),
+    consent_policy_url: str | None = Form(None),
+    consent_policy_version: str | None = Form(None),
+    consent_require_whatsapp: bool = Form(True),
+    consent_require_llm_text: bool = Form(True),
+    consent_require_llm_voice: bool = Form(True),
+    consent_require_llm_vision: bool = Form(True),
     feature_flags: str | None = Form(None),
     ui_theme: str | None = Form(None),
     tenant_id: str = Depends(get_current_tenant_id),
@@ -320,6 +377,20 @@ async def update_settings(
         settings_obj.vat_rate_percent = float(vat_rate_percent)
     except Exception:
         settings_obj.vat_rate_percent = 19.0
+    normalized_storage = (message_storage_mode or "redacted").lower()
+    if normalized_storage not in {"redacted", "metadata_only", "full"}:
+        normalized_storage = "redacted"
+    settings_obj.message_storage_mode = normalized_storage
+    try:
+        settings_obj.message_retention_days = max(1, min(365, int(message_retention_days or 30)))
+    except Exception:
+        settings_obj.message_retention_days = 30
+    settings_obj.consent_policy_url = consent_policy_url or None
+    settings_obj.consent_policy_version = consent_policy_version or None
+    settings_obj.consent_require_whatsapp = bool(consent_require_whatsapp)
+    settings_obj.consent_require_llm_text = bool(consent_require_llm_text)
+    settings_obj.consent_require_llm_voice = bool(consent_require_llm_voice)
+    settings_obj.consent_require_llm_vision = bool(consent_require_llm_vision)
     normalized_payment_provider = (payment_provider or "CASH").upper()
     if normalized_payment_provider not in {"CASH", "STRIPE", "PAYPAL"}:
         normalized_payment_provider = "CASH"
@@ -337,7 +408,11 @@ async def update_settings(
     }
     if feature_flags:
         try:
-            settings_obj.feature_flags = json.loads(feature_flags)
+            parsed_flags = json.loads(feature_flags)
+            if isinstance(parsed_flags, dict):
+                settings_obj.feature_flags = filter_feature_flags_for_business_type(tenant.business_type, parsed_flags)
+            else:
+                settings_obj.feature_flags = settings_obj.feature_flags or {}
         except Exception:
             settings_obj.feature_flags = settings_obj.feature_flags or {}
     if ui_theme:

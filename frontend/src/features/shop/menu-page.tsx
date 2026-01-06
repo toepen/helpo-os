@@ -111,6 +111,7 @@ export const MenuPage = () => {
   const [activeCategory, setActiveCategory] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [stopPolling, setStopPolling] = useState(false);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [isAppointmentOpen, setIsAppointmentOpen] = useState(false);
   const [checkoutStep, setCheckoutStep] = useState<CheckoutStep>("ADDRESS");
@@ -397,8 +398,12 @@ export const MenuPage = () => {
         const response = await api.get<ShopResponse>(`/api/shop/${tenantId}`);
         setShop(response.data);
         setActiveCategory(response.data.categories[0] || null);
+        setStopPolling(false);
       } catch (err: any) {
         setError("Speisekarte konnte nicht geladen werden.");
+        if (err?.response?.status === 404) {
+          setStopPolling(true);
+        }
       } finally {
         setIsLoading(false);
       }
@@ -407,7 +412,7 @@ export const MenuPage = () => {
   }, [tenantId]);
 
   useEffect(() => {
-    if (!tenantId) return;
+    if (!tenantId || stopPolling) return;
     const poll = async () => {
       try {
         const response = await api.get<ShopResponse>(`/api/shop/${tenantId}`);
@@ -428,7 +433,7 @@ export const MenuPage = () => {
     };
     const interval = setInterval(poll, 15000);
     return () => clearInterval(interval);
-  }, [tenantId]);
+  }, [tenantId, stopPolling]);
 
   useEffect(() => {
     const fontHref =

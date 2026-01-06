@@ -21,6 +21,7 @@ type OrderRow = {
   total_cents?: number;
   invoice_url?: string | null;
   order_type?: string | null;
+  archive_reason?: string | null;
 };
 
 export const ReportsPage = () => {
@@ -292,6 +293,15 @@ export const ReportsPage = () => {
                           ? format(new Date(order.created_at), "dd.MM.yyyy • HH:mm", { locale: de })
                           : "Unbekannt"}
                       </p>
+                      {order.archive_reason ? (
+                        <span className="mt-1 inline-flex items-center rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700">
+                          {order.archive_reason === "AUTO_ARCHIVE"
+                            ? "Auto‑Archiv"
+                            : order.archive_reason === "MANUAL_CANCEL"
+                              ? "Manuell"
+                              : order.archive_reason}
+                        </span>
+                      ) : null}
                     </div>
                     <div className="text-right">
                       <p className="text-sm font-semibold text-slate-900">
@@ -432,6 +442,16 @@ export const ReportsPage = () => {
                     : "Unbekannt"}
                 </p>
                 <p className="text-xs text-slate-500">{selected.order_type || ""}</p>
+                {selected.archive_reason ? (
+                  <p className="text-xs text-slate-500">
+                    Grund:{" "}
+                    {selected.archive_reason === "AUTO_ARCHIVE"
+                      ? "Auto‑Archiv"
+                      : selected.archive_reason === "MANUAL_CANCEL"
+                        ? "Manuell storniert"
+                        : selected.archive_reason}
+                  </p>
+                ) : null}
               </div>
               <div className="md:col-span-2">
                 <p className="text-xs font-semibold text-slate-500 uppercase">Adresse</p>

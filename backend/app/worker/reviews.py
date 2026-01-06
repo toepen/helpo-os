@@ -29,7 +29,7 @@ async def send_review_request(payload: dict = Body(...)):
         to=payload["phone"],
         header="Hat es geschmeckt? 🥙",
         items=[{"id": f"rate_{i}", "title": "⭐" * i} for i in [5, 4, 3, 1]],
-        phone_id=payload.get("phone_id") or settings.WHATSAPP_PHONE_ID,
+        tenant_id=tenant_id,
     )
 
 

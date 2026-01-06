@@ -5,9 +5,12 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { PageToolbar } from "@/components/layout/page-toolbar";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useTenantSettings } from "@/hooks/use-tenant-settings";
+import { useAuth } from "@/hooks/use-auth";
+import { useMutation } from "@tanstack/react-query";
 
 type BotOutput = {
   type?: string;
@@ -176,6 +179,7 @@ const buildMessagesFromOutputs = (outputs: BotOutput[]): ChatMessage[] => {
 };
 
 export const BotSimulatorPage = () => {
+  const { user } = useAuth();
   const [sessionId, setSessionId] = useState(() => {
     if (typeof window === "undefined") return crypto.randomUUID();
     const stored = window.localStorage.getItem("botlab_session_id");
@@ -197,6 +201,8 @@ export const BotSimulatorPage = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [personaOverride, setPersonaOverride] = useState("Du bist ein höflicher, effizienter Kellner.");
+  const [demoTab, setDemoTab] = useState<"text" | "voice" | "shop">("text");
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [debugState, setDebugState] = useState<DebugState | null>(null);
   const [debugMessages, setDebugMessages] = useState<any[]>([]);
   const [historyMessages, setHistoryMessages] = useState<any[]>([]);
@@ -212,12 +218,21 @@ export const BotSimulatorPage = () => {
   const hasHydratedRef = useRef(false);
   const [shopUrl, setShopUrl] = useState<string | null>(null);
   const [showShop, setShowShop] = useState(false);
+  const defaultShopUrl = useMemo(() => {
+    if (typeof window === "undefined" || !user?.tenantId) return null;
+    return `${window.location.origin}/s/${user.tenantId}`;
+  }, [user?.tenantId]);
+  const resolvedShopUrl = shopUrl || defaultShopUrl;
+  const isOwner = user?.role === "OWNER";
   const [isRecording, setIsRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<number | null>(null);
   const { data: settings } = useTenantSettings();
+  const activateAddon = useMutation({
+    mutationFn: async () => (await api.post("/api/voice/addon/activate")).data,
+  });
   const voiceAssistantEnabled = settings?.feature_flags?.voice_assistant !== false;
   const [voiceTestLog, setVoiceTestLog] = useState<{ id: string; tool: string; result: string }[]>([]);
   const tomorrowDate = useMemo(() => {
@@ -383,6 +398,28 @@ export const BotSimulatorPage = () => {
       ]);
     } catch (err: any) {
       setError(err?.response?.data?.detail || "Voice-Test fehlgeschlagen.");
+    }
+  };
+
+  const runDemoOrder = async (params: { orderType: "DELIVERY" | "PICKUP"; paymentMethod?: string }) => {
+    setError(null);
+    try {
+      const res = await api.post("/api/bot/demo-order", {
+        session_id: sessionId,
+        order_type: params.orderType,
+        payment_method: params.paymentMethod,
+      });
+      const list = (res.data?.messages || []) as Array<{ content?: string; text?: string }>;
+      const demoMessages = list.map((entry, idx) => ({
+        id: `demo-${Date.now()}-${idx}`,
+        role: "assistant" as const,
+        kind: "text" as const,
+        text: entry.content || entry.text || "",
+      }));
+      setMessages((prev) => [...prev, ...demoMessages]);
+    } catch (err: any) {
+      const detail = err?.response?.data?.detail;
+      setError(detail || "Demo konnte nicht gestartet werden.");
     }
   };
 
@@ -658,233 +695,387 @@ export const BotSimulatorPage = () => {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-base font-medium text-slate-900">Bot Simulator</h1>
-          <p className="text-sm text-slate-500">Teste Antworten, Flows und Persona im sicheren Sandbox-Modus.</p>
-        </div>
-        <Button variant="outline" className="gap-2" onClick={resetSession}>
-          <RefreshCw className="w-4 h-4" />
-          Session zurücksetzen
-        </Button>
-      </div>
+      <PageToolbar
+        title="Bot Simulator"
+        subtitle="Teste Antworten, Flows und Persona im sicheren Sandbox-Modus."
+        filters={[
+          <Button
+            key="text-demo"
+            size="sm"
+            variant={demoTab === "text" ? "primary" : "secondary"}
+            className="gap-2"
+            onClick={() => setDemoTab("text")}
+          >
+            <Smartphone className="w-4 h-4" />
+            Text Demo
+          </Button>,
+          <Button
+            key="voice-demo"
+            size="sm"
+            variant={demoTab === "voice" ? "primary" : "secondary"}
+            className="gap-2"
+            onClick={() => setDemoTab("voice")}
+          >
+            <Mic className="w-4 h-4" />
+            Voice Demo
+          </Button>,
+          <Button
+            key="shop-demo"
+            size="sm"
+            variant={demoTab === "shop" ? "primary" : "secondary"}
+            className="gap-2"
+            onClick={() => setDemoTab("shop")}
+          >
+            <Smartphone className="w-4 h-4" />
+            Shop Demo
+          </Button>,
+        ]}
+        actions={
+          <Button variant="outline" className="gap-2" onClick={resetSession}>
+            <RefreshCw className="w-4 h-4" />
+            Session zurücksetzen
+          </Button>
+        }
+      />
 
       <div className="grid lg:grid-cols-[1.4fr_1fr] gap-6">
-        <div className="bg-slate-100 rounded-2xl border border-slate-200 p-6 flex justify-center items-center">
-          <div className="relative w-[360px] h-[690px] bg-white rounded-[2.8rem] border-[10px] border-slate-900 shadow-2xl overflow-hidden flex flex-col">
-            <div className="absolute top-0 left-1/2 -translate-x-1/2 w-36 h-6 bg-slate-900 rounded-b-xl z-20" />
-            <div className="bg-[#075E54] text-white pt-9 pb-3 px-4 flex items-center gap-3">
-              <div className="w-9 h-9 bg-white/20 rounded-full flex items-center justify-center">
-                <Bot className="w-4 h-4" />
+        <div className="bg-slate-100 rounded-2xl border border-slate-200 p-1 pt-4 flex justify-center items-start">
+          {demoTab === "text" ? (
+            <div className="relative w-[320px] h-[600px] bg-white rounded-[2.2rem] border-[7px] border-slate-900 shadow-2xl overflow-hidden flex flex-col">
+              <div className="absolute top-0 left-1/2 -translate-x-1/2 w-28 h-4 bg-slate-900 rounded-b-xl z-20" />
+              <div className="bg-[#075E54] text-white pt-3 pb-3 px-4 flex items-center gap-3">
+                <div className="w-9 h-9 bg-white/20 rounded-full flex items-center justify-center">
+                  <Bot className="w-4 h-4" />
+                </div>
+                <div>
+                  <p className="text-sm font-medium">Dein Shop Bot</p>
+                  <p className="text-[11px] text-white/70">Simulator</p>
+                </div>
               </div>
-              <div>
-                <p className="text-sm font-medium">Dein Shop Bot</p>
-                <p className="text-[11px] text-white/70">Simulator</p>
-              </div>
-            </div>
 
-            <div className="flex-1 bg-[#E5DDD5] p-4 overflow-y-auto space-y-3">
-              {messages.map((message) => {
-                if (message.role === "user" && "text" in message) {
-                  return (
-                    <div key={message.id} className="flex justify-end">
-                      <div className="max-w-[80%] rounded-lg bg-[#DCF8C6] text-slate-900 px-3 py-2 text-sm shadow">
-                        {message.text}
-                      </div>
-                    </div>
-                  );
-                }
-                if (message.role === "user" && message.kind === "audio") {
-                  return (
-                    <div key={message.id} className="flex justify-end">
-                      <div className="max-w-[80%] rounded-lg bg-[#DCF8C6] text-slate-900 px-3 py-2 text-sm shadow">
-                        <div className="flex items-center gap-2 text-slate-700">
-                          <span className="inline-flex h-2.5 w-2.5 rounded-full bg-emerald-600" />
-                          <span className="text-xs font-medium">{message.label}</span>
+              <div className="flex-1 bg-[#E5DDD5] p-4 overflow-y-auto space-y-3">
+                {messages.map((message) => {
+                  if (message.role === "user" && "text" in message) {
+                    return (
+                      <div key={message.id} className="flex justify-end">
+                        <div className="max-w-[80%] rounded-lg bg-[#DCF8C6] text-slate-900 px-3 py-2 text-sm shadow">
+                          {message.text}
                         </div>
                       </div>
-                    </div>
-                  );
-                }
-
-                if (message.kind === "image") {
-                  return (
-                    <div key={message.id} className="flex justify-start">
-                      <div className="max-w-[82%] rounded-lg bg-white px-3 py-2 text-sm shadow space-y-2">
-                        {message.imageUrl ? (
-                          <img src={message.imageUrl} alt="Bild" className="rounded-md w-full object-cover" />
-                        ) : null}
-                        {message.text ? <p>{message.text}</p> : null}
-                      </div>
-                    </div>
-                  );
-                }
-
-                if (message.kind === "buttons") {
-                  return (
-                    <div key={message.id} className="flex justify-start">
-                      <div className="max-w-[82%] rounded-lg bg-white px-3 py-2 text-sm shadow space-y-2">
-                        <p>{message.text}</p>
-                        <div className="grid gap-2">
-                          {message.buttons.map((btn) => (
-                            <Button
-                              key={btn.id}
-                              variant="secondary"
-                              className="justify-start"
-                              onClick={() => sendMessage(btn.title, { type: "button", id: btn.id, title: btn.title })}
-                            >
-                              {btn.title}
-                            </Button>
-                          ))}
+                    );
+                  }
+                  if (message.role === "user" && message.kind === "audio") {
+                    return (
+                      <div key={message.id} className="flex justify-end">
+                        <div className="max-w-[80%] rounded-lg bg-[#DCF8C6] text-slate-900 px-3 py-2 text-sm shadow">
+                          <div className="flex items-center gap-2 text-slate-700">
+                            <span className="inline-flex h-2.5 w-2.5 rounded-full bg-emerald-600" />
+                            <span className="text-xs font-medium">{message.label}</span>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  );
-                }
+                    );
+                  }
 
-                if (message.kind === "list") {
-                  return (
-                    <div key={message.id} className="flex justify-start">
-                      <div className="max-w-[82%] rounded-lg bg-white px-3 py-2 text-sm shadow space-y-2">
-                        <p>{message.text}</p>
-                        <div className="rounded-md border border-slate-200 bg-slate-50 p-2">
-                          <p className="text-xs font-medium text-slate-700 mb-2">
-                            {message.header || "Auswahl"}
-                          </p>
+                  if (message.kind === "image") {
+                    return (
+                      <div key={message.id} className="flex justify-start">
+                        <div className="max-w-[82%] rounded-lg bg-white px-3 py-2 text-sm shadow space-y-2">
+                          {message.imageUrl ? (
+                            <img src={message.imageUrl} alt="Bild" className="rounded-md w-full object-cover" />
+                          ) : null}
+                          {message.text ? <p>{message.text}</p> : null}
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  if (message.kind === "buttons") {
+                    return (
+                      <div key={message.id} className="flex justify-start">
+                        <div className="max-w-[82%] rounded-lg bg-white px-3 py-2 text-sm shadow space-y-2">
+                          <p>{message.text}</p>
                           <div className="grid gap-2">
-                            {message.rows.map((row) => (
-                              <button
-                                key={row.id}
-                                className={cn(
-                                  "w-full text-left rounded-md border border-slate-200 bg-white px-3 py-2",
-                                  "hover:border-emerald-400 hover:text-emerald-700 transition-colors",
-                                )}
-                                onClick={() => sendMessage(row.title, { type: "list", id: row.id, title: row.title })}
+                            {message.buttons.map((btn) => (
+                              <Button
+                                key={btn.id}
+                                variant="secondary"
+                                className="justify-start"
+                                onClick={() => sendMessage(btn.title, { type: "button", id: btn.id, title: btn.title })}
                               >
-                                <p className="text-sm font-medium">{row.title}</p>
-                                {row.description ? <p className="text-xs text-slate-500">{row.description}</p> : null}
-                              </button>
+                                {btn.title}
+                              </Button>
                             ))}
                           </div>
                         </div>
                       </div>
-                    </div>
-                  );
-                }
+                    );
+                  }
 
-                if (message.kind === "audio") {
+                  if (message.kind === "list") {
+                    return (
+                      <div key={message.id} className="flex justify-start">
+                        <div className="max-w-[82%] rounded-lg bg-white px-3 py-2 text-sm shadow space-y-2">
+                          <p>{message.text}</p>
+                          <div className="rounded-md border border-slate-200 bg-slate-50 p-2">
+                            <p className="text-xs font-medium text-slate-700 mb-2">
+                              {message.header || "Auswahl"}
+                            </p>
+                            <div className="grid gap-2">
+                              {message.rows.map((row) => (
+                                <button
+                                  key={row.id}
+                                  className={cn(
+                                    "w-full text-left rounded-md border border-slate-200 bg-white px-3 py-2",
+                                    "hover:border-emerald-400 hover:text-emerald-700 transition-colors",
+                                  )}
+                                  onClick={() => sendMessage(row.title, { type: "list", id: row.id, title: row.title })}
+                                >
+                                  <p className="text-sm font-medium">{row.title}</p>
+                                  {row.description ? <p className="text-xs text-slate-500">{row.description}</p> : null}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  if (message.kind === "audio") {
+                    return (
+                      <div key={message.id} className="flex justify-start">
+                        <div className="max-w-[82%] rounded-lg bg-white px-3 py-2 text-sm shadow">
+                          <div className="flex items-center gap-2 text-slate-700">
+                            <span className="inline-flex h-2.5 w-2.5 rounded-full bg-emerald-500" />
+                            <span className="text-xs font-medium">{message.label}</span>
+                          </div>
+                          {message.src ? (
+                            <audio className="mt-2 w-full" controls src={message.src}>
+                              Dein Browser unterstützt keine Audio-Ausgabe.
+                            </audio>
+                          ) : (
+                            <p className="text-[11px] text-slate-500 mt-1">Audio wurde nicht geladen.</p>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  }
+
                   return (
                     <div key={message.id} className="flex justify-start">
                       <div className="max-w-[82%] rounded-lg bg-white px-3 py-2 text-sm shadow">
-                        <div className="flex items-center gap-2 text-slate-700">
-                          <span className="inline-flex h-2.5 w-2.5 rounded-full bg-emerald-500" />
-                          <span className="text-xs font-medium">{message.label}</span>
-                        </div>
-                        {message.src ? (
-                          <audio className="mt-2 w-full" controls src={message.src}>
-                            Dein Browser unterstützt keine Audio-Ausgabe.
-                          </audio>
-                        ) : (
-                          <p className="text-[11px] text-slate-500 mt-1">Audio wurde nicht geladen.</p>
-                        )}
+                        {renderTextWithLinks(message.text)}
                       </div>
                     </div>
                   );
-                }
-
-                return (
-                  <div key={message.id} className="flex justify-start">
-                    <div className="max-w-[82%] rounded-lg bg-white px-3 py-2 text-sm shadow">
-                      {renderTextWithLinks(message.text)}
-                    </div>
-                  </div>
-                );
-              })}
-              {isLoading ? (
-                <div className="text-xs text-slate-500 text-center animate-pulse">Schreibt…</div>
-              ) : null}
-            </div>
-
-            <div className="p-3 bg-white border-t flex gap-2">
-              <Button
-                type="button"
-                size="icon"
-                variant="outline"
-                className={cn("rounded-full", isRecording ? "border-emerald-500 text-emerald-600" : "")}
-                onClick={isRecording ? stopRecording : startRecording}
-                disabled={isLoading}
-              >
-                {isRecording ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-              </Button>
-              {isRecording ? (
-                <div className="flex items-center gap-2 px-2">
-                  <span className="inline-flex h-2 w-2 rounded-full bg-rose-500 animate-pulse" />
-                  <span className="text-xs text-slate-600 font-medium">{recordSeconds}s</span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="text-xs text-slate-500 hover:text-slate-700"
-                    onClick={cancelRecording}
-                  >
-                    Abbrechen
-                  </Button>
-                </div>
-              ) : null}
-              <Input
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                placeholder="Nachricht schreiben"
-                className="rounded-full"
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    if (canSend) handleSubmit();
-                  }
-                }}
-              />
-              <Button size="icon" className="rounded-full bg-[#075E54]" onClick={handleSubmit} disabled={!canSend}>
-                <SendHorizontal className="w-4 h-4 text-white" />
-              </Button>
-            </div>
-          </div>
-        </div>
-
-        <div className="flex flex-col gap-4">
-          <Card className="p-5">
-            <div className="flex items-center justify-between mb-3">
-              <div>
-                <p className="text-sm font-medium text-slate-900">Mini‑Katalog</p>
-                <p className="text-xs text-slate-500">Öffnet automatisch bei Link im Chat.</p>
+                })}
+                {isLoading ? (
+                  <div className="text-xs text-slate-500 text-center animate-pulse">Schreibt…</div>
+                ) : null}
               </div>
-              <div className="flex gap-2">
-                {shopUrl ? (
+
+              <div className="p-3 bg-white border-t flex gap-2">
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="outline"
+                  className={cn("rounded-full", isRecording ? "border-emerald-500 text-emerald-600" : "")}
+                  onClick={isRecording ? stopRecording : startRecording}
+                  disabled={isLoading}
+                >
+                  {isRecording ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                </Button>
+                {isRecording ? (
+                  <div className="flex items-center gap-2 px-2">
+                    <span className="inline-flex h-2 w-2 rounded-full bg-rose-500 animate-pulse" />
+                    <span className="text-xs text-slate-600 font-medium">{recordSeconds}s</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="text-xs text-slate-500 hover:text-slate-700"
+                      onClick={cancelRecording}
+                    >
+                      Abbrechen
+                    </Button>
+                  </div>
+                ) : null}
+                <Input
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  placeholder="Nachricht schreiben"
+                  className="rounded-full"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      if (canSend) handleSubmit();
+                    }
+                  }}
+                />
+                <Button size="icon" className="rounded-full bg-[#075E54]" onClick={handleSubmit} disabled={!canSend}>
+                  <SendHorizontal className="w-4 h-4 text-white" />
+                </Button>
+              </div>
+            </div>
+          ) : demoTab === "voice" ? (
+            <Card className="w-full max-w-[520px] p-8">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-sm font-medium text-slate-900">Voice Output</p>
+                  <p className="text-xs text-slate-500">Live‑Demo mit Sprachantworten.</p>
+                </div>
+                <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                  <span className="inline-flex h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                  Aktiv
+                </div>
+              </div>
+              <div className="mt-6 flex items-center justify-center">
+                <div className="flex items-end gap-2">
+                  {[10, 18, 14, 26, 16, 22, 12].map((height, idx) => (
+                    <span
+                      key={`bar-${idx}`}
+                      className="w-2 rounded-full bg-[color:var(--accent-500)] animate-pulse"
+                      style={{ height, animationDelay: `${idx * 120}ms` }}
+                    />
+                  ))}
+                </div>
+              </div>
+              <div className="mt-6 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+                Simuliert eine Gesprächsantwort. Starte einen Voice‑Test, um Antworten zu sehen.
+              </div>
+            </Card>
+          ) : (
+            <Card className="w-full max-w-[760px] p-6">
+              <div className="flex items-center justify-between mb-3">
+                <div>
+                  <p className="text-sm font-medium text-slate-900">Shop Demo</p>
+                  <p className="text-xs text-slate-500">
+                    Katalog ansehen, Testbestellung senden und Zahlungsfluss prüfen.
+                  </p>
+                </div>
+                <div className="flex gap-2">
                   <Button variant="secondary" size="sm" onClick={() => setShowShop((prev) => !prev)}>
                     {showShop ? "Schließen" : "Öffnen"}
                   </Button>
-                ) : null}
-                {shopUrl ? (
-                  <Button variant="outline" size="sm" onClick={() => window.open(shopUrl, "_blank")}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => resolvedShopUrl && window.open(resolvedShopUrl, "_blank")}
+                    disabled={!resolvedShopUrl}
+                  >
                     Im Tab öffnen
                   </Button>
-                ) : null}
+                </div>
               </div>
-            </div>
-            {shopUrl && showShop ? (
-              <div className="rounded-2xl overflow-hidden border border-slate-200 bg-slate-50">
-                <iframe
-                  title="Mini-Katalog"
-                  src={shopUrl}
-                  className="w-full h-[420px]"
-                />
-              </div>
-            ) : (
-              <p className="text-xs text-slate-500">
-                Noch kein Shop-Link erkannt. Sende z. B. “Menü bitte”.
-              </p>
-            )}
-          </Card>
+              {resolvedShopUrl && showShop ? (
+                <div className="rounded-2xl overflow-hidden border border-slate-200 bg-slate-50">
+                  <iframe title="Mini-Katalog" src={resolvedShopUrl} className="w-full h-[620px]" />
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  Demo-Shop lädt automatisch. Optional: Sende „Menü bitte” in der Text Demo.
+                </p>
+              )}
+            </Card>
+          )}
+        </div>
 
+        <div className="flex flex-col gap-4">
+          {demoTab === "voice" ? (
+            <Card className="p-5">
+              <div className="flex items-center justify-between mb-3">
+                <div>
+                  <p className="text-sm font-medium text-slate-900">Telefon‑Assistent Demo</p>
+                  <p className="text-xs text-slate-500">
+                    Teste Voice‑Flows (ElevenLabs) ohne echten Anruf.
+                  </p>
+                </div>
+                <Button variant="primary" size="sm" onClick={() => activateAddon.mutate()}>
+                  Add‑on aktivieren
+                </Button>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+                Empfohlen für Unternehmen mit hohem Telefon‑Volumen. Standard‑Setup dauert ca. 10 Minuten.
+              </div>
+              <div className="mt-4 grid gap-3 md:grid-cols-2">
+                <div className="space-y-2">
+                  <label className="text-xs font-medium text-slate-500 uppercase">Datum</label>
+                  <Input type="date" value={voiceTestDate} onChange={(e) => setVoiceTestDate(e.target.value)} />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-xs font-medium text-slate-500 uppercase">Uhrzeit</label>
+                  <Input type="time" value={voiceTestTime} onChange={(e) => setVoiceTestTime(e.target.value)} />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-xs font-medium text-slate-500 uppercase">Personen</label>
+                  <Input
+                    type="number"
+                    min={1}
+                    value={voiceTestParty}
+                    onChange={(e) => setVoiceTestParty(Number(e.target.value || 1))}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-xs font-medium text-slate-500 uppercase">Telefon (optional)</label>
+                  <Input
+                    placeholder="z.B. 49123456789"
+                    value={voiceTestPhone}
+                    onChange={(e) => setVoiceTestPhone(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="mt-4 grid gap-2 md:grid-cols-2">
+                <Button variant="secondary" onClick={() => runVoiceTest("menu_link")} disabled={!voiceAssistantEnabled}>
+                  Menü‑Link testen
+                </Button>
+                <Button variant="secondary" onClick={() => runVoiceTest("request_booking")} disabled={!voiceAssistantEnabled}>
+                  Termin anfragen
+                </Button>
+                <Button variant="secondary" onClick={() => runVoiceTest("order_status")} disabled={!voiceAssistantEnabled}>
+                  Status prüfen
+                </Button>
+                <Button variant="secondary" onClick={() => runVoiceTest("handover")} disabled={!voiceAssistantEnabled}>
+                  Handover testen
+                </Button>
+              </div>
+              <div className="mt-4 space-y-2">
+                {!voiceAssistantEnabled ? (
+                  <p className="text-xs text-slate-500">
+                    Add‑on deaktiviert. Aktiviere es, um Voice‑Tests auszuführen.
+                  </p>
+                ) : voiceTestLog.length === 0 ? (
+                  <p className="text-xs text-slate-500">Noch keine Tests ausgeführt.</p>
+                ) : (
+                  voiceTestLog.map((entry) => (
+                    <div key={entry.id} className="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                      <p className="text-[10px] uppercase text-slate-400">{entry.tool}</p>
+                      <p className="text-xs text-slate-700">{entry.result}</p>
+                    </div>
+                  ))
+                )}
+              </div>
+            </Card>
+          ) : null}
+
+          {demoTab === "text" ? (
+          <>
+          {isOwner ? (
+            <Card className="p-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-sm font-medium text-slate-900">Erweiterte Ansicht</p>
+                  <p className="text-xs text-slate-500">Debug-Details nur für Admins.</p>
+                </div>
+                <Button size="sm" variant="secondary" onClick={() => setShowAdvanced((prev) => !prev)}>
+                  {showAdvanced ? "Ausblenden" : "Anzeigen"}
+                </Button>
+              </div>
+            </Card>
+          ) : null}
+
+          {showAdvanced && isOwner ? (
+          <>
           <Card className="p-5">
             <div className="flex items-center gap-2 text-slate-900 font-medium mb-4">
               <BrainCircuit className="w-5 h-5 text-emerald-600" />
@@ -1062,69 +1253,36 @@ export const BotSimulatorPage = () => {
               <p className="text-xs text-slate-500">Verlauf ist ausgeblendet.</p>
             )}
           </Card>
+          </>
+          ) : null}
+          </>
+          ) : null}
 
-          {voiceAssistantEnabled ? (
+          {demoTab === "shop" ? (
             <Card className="p-5">
-            <div className="flex items-center justify-between mb-3">
-              <div>
-                <p className="text-sm font-medium text-slate-900">Telefon‑Assistent Tests</p>
-                <p className="text-xs text-slate-500">Simuliere ElevenLabs‑Tools ohne Anruf.</p>
+              <div className="flex items-center justify-between mb-3">
+                <div>
+                  <p className="text-sm font-medium text-slate-900">Order Updates Demo</p>
+                  <p className="text-xs text-slate-500">
+                    Simuliere Bestellstatus und Zahlungsfluss im Chat.
+                  </p>
+                </div>
               </div>
-            </div>
-            <div className="grid gap-3 md:grid-cols-2">
-              <div className="space-y-2">
-                <label className="text-xs font-medium text-slate-500 uppercase">Datum</label>
-                <Input type="date" value={voiceTestDate} onChange={(e) => setVoiceTestDate(e.target.value)} />
+              <div className="grid gap-2 md:grid-cols-2">
+                <Button variant="secondary" onClick={() => runDemoOrder({ orderType: "PICKUP", paymentMethod: "CASH" })}>
+                  Abholung (Bar)
+                </Button>
+                <Button variant="secondary" onClick={() => runDemoOrder({ orderType: "DELIVERY", paymentMethod: "PAYPAL" })}>
+                  Lieferung (PayPal)
+                </Button>
+                <Button variant="secondary" onClick={() => runDemoOrder({ orderType: "DELIVERY", paymentMethod: "STRIPE" })}>
+                  Lieferung (Karte)
+                </Button>
+                <Button variant="secondary" onClick={() => runDemoOrder({ orderType: "PICKUP" })}>
+                  Abholung (Standard)
+                </Button>
               </div>
-              <div className="space-y-2">
-                <label className="text-xs font-medium text-slate-500 uppercase">Uhrzeit</label>
-                <Input type="time" value={voiceTestTime} onChange={(e) => setVoiceTestTime(e.target.value)} />
-              </div>
-              <div className="space-y-2">
-                <label className="text-xs font-medium text-slate-500 uppercase">Personen</label>
-                <Input
-                  type="number"
-                  min={1}
-                  value={voiceTestParty}
-                  onChange={(e) => setVoiceTestParty(Number(e.target.value || 1))}
-                />
-              </div>
-              <div className="space-y-2">
-                <label className="text-xs font-medium text-slate-500 uppercase">Telefon (optional)</label>
-                <Input
-                  placeholder="z.B. 49123456789"
-                  value={voiceTestPhone}
-                  onChange={(e) => setVoiceTestPhone(e.target.value)}
-                />
-              </div>
-            </div>
-            <div className="mt-4 grid gap-2 md:grid-cols-2">
-              <Button variant="secondary" onClick={() => runVoiceTest("menu_link")}>
-                Menü‑Link testen
-              </Button>
-              <Button variant="secondary" onClick={() => runVoiceTest("request_booking")}>
-                Termin anfragen
-              </Button>
-              <Button variant="secondary" onClick={() => runVoiceTest("order_status")}>
-                Status prüfen
-              </Button>
-              <Button variant="secondary" onClick={() => runVoiceTest("handover")}>
-                Handover testen
-              </Button>
-            </div>
-            <div className="mt-4 space-y-2">
-              {voiceTestLog.length === 0 ? (
-                <p className="text-xs text-slate-500">Noch keine Tests ausgeführt.</p>
-              ) : (
-                voiceTestLog.map((entry) => (
-                  <div key={entry.id} className="rounded-lg border border-slate-200 bg-slate-50 p-2">
-                    <p className="text-[10px] uppercase text-slate-400">{entry.tool}</p>
-                    <p className="text-xs text-slate-700">{entry.result}</p>
-                  </div>
-                ))
-              )}
-            </div>
-          </Card>
+            </Card>
           ) : null}
         </div>
       </div>

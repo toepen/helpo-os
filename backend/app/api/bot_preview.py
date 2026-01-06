@@ -1,5 +1,8 @@
 from typing import Any, Dict, List, Optional
 import base64
+import logging
+import random
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -8,6 +11,7 @@ from pydantic import BaseModel, Field
 from app.agent.registry import get_agent_app
 from app.api.deps import get_current_tenant_id
 from app.core.redis import append_history, clear_history, get_history_messages, get_state, set_state
+from app.core.config import settings
 from app.core.inbox import record_conversation_messages
 from app.core.audio import generate_voice_reply, transcribe_audio
 from app.core.database import AsyncSessionLocal
@@ -16,6 +20,7 @@ from app.domain.models import ConversationMessage, MessageChannel, MessageDirect
 from sqlalchemy import select
 
 router = APIRouter()
+logger = logging.getLogger("app.preview")
 
 
 class BotPreviewRequest(BaseModel):
@@ -44,6 +49,14 @@ class BotSimulatorRequest(BaseModel):
         default=None,
         description="Optional interactive payload: {type: button|list, id: ..., title: ...}",
     )
+
+
+class DemoOrderRequest(BaseModel):
+    session_id: str = Field(..., description="Client-side session id for preview history.")
+    order_type: Optional[str] = Field(default="DELIVERY", description="DELIVERY or PICKUP")
+    payment_method: Optional[str] = Field(default=None, description="CASH, PAYPAL, STRIPE, CARD_AT_DOOR")
+    total_cents: Optional[int] = Field(default=2490, description="Order total in cents")
+    items: Optional[List[Dict[str, Any]]] = Field(default=None, description="[{name, quantity}]")
 
 
 def _serialize_message(msg: BaseMessage) -> Dict[str, Any]:
@@ -229,7 +242,12 @@ async def _run_preview(
         user_text = interactive["title"]
     if audio_base64:
         try:
-            audio_bytes = base64.b64decode(audio_base64)
+            raw_b64 = audio_base64
+            if "base64," in raw_b64:
+                raw_b64 = raw_b64.split("base64,", 1)[1]
+            audio_bytes = base64.b64decode(raw_b64)
+            if not audio_bytes:
+                raise ValueError("empty audio payload")
             async with AsyncSessionLocal() as db:
                 settings_row = await get_tenant_settings(db, tenant_id)
             voice_config = settings_row.voice_config if settings_row else {}
@@ -237,10 +255,25 @@ async def _run_preview(
             if isinstance(voice_config, dict):
                 voice_language = voice_config.get("language")
             language = voice_language or (settings_row.locale if settings_row else None) or "de"
-            user_text = await transcribe_audio(audio_bytes, language=language or "de", filename="preview_audio.webm")
+            filename = "preview_audio.webm"
+            if audio_mime:
+                mime = audio_mime.lower()
+                if "ogg" in mime:
+                    filename = "preview_audio.ogg"
+                elif "mpeg" in mime or "mp3" in mime:
+                    filename = "preview_audio.mp3"
+                elif "wav" in mime:
+                    filename = "preview_audio.wav"
+                elif "webm" in mime:
+                    filename = "preview_audio.webm"
+            user_text = await transcribe_audio(audio_bytes, language=language or "de", filename=filename)
             input_is_audio = True
-        except Exception:
-            raise HTTPException(status_code=400, detail="Sprachnachricht konnte nicht transkribiert werden.")
+        except Exception as exc:
+            logger.warning("audio_transcription_failed", exc_info=exc)
+            detail = "Sprachnachricht konnte nicht transkribiert werden."
+            if settings.ENV == "dev":
+                detail = f"{detail} ({exc})"
+            raise HTTPException(status_code=400, detail=detail)
     if not user_text:
         raise HTTPException(status_code=400, detail="Missing user message.")
 
@@ -278,6 +311,17 @@ async def _run_preview(
 
     agent_app = await get_agent_app(tenant_id)
     result = await agent_app.ainvoke(initial_state)
+    if not test_outputs:
+        try:
+            ai_response = (result.get("messages") or [])[-1].content
+        except Exception:
+            ai_response = ""
+        if ai_response:
+            if isinstance(ai_response, str):
+                stripped = ai_response.strip()
+                if stripped.startswith("http://") or stripped.startswith("https://"):
+                    ai_response = f"Hier ist der Link:\n{stripped}"
+            test_outputs.append({"text": {"body": ai_response}})
 
     try:
         await append_history(tenant_id, session_id, result.get("messages") or [])
@@ -424,3 +468,37 @@ async def clear_preview_history(payload: HistoryRequest, tenant_id: str = Depend
     await _ensure_simulator_enabled(tenant_id)
     await clear_history(tenant_id, payload.session_id)
     return {"status": "cleared"}
+
+
+@router.post("/demo-order")
+async def demo_order(payload: DemoOrderRequest, tenant_id: str = Depends(get_current_tenant_id)):
+    await _ensure_simulator_enabled(tenant_id)
+    order_type = (payload.order_type or "DELIVERY").upper()
+    items = payload.items or [
+        {"name": "Döner Spezial", "quantity": 1},
+        {"name": "Pommes", "quantity": 1},
+    ]
+    total_cents = int(payload.total_cents or 2490)
+    total_str = f"{total_cents / 100:.2f}".replace(".", ",")
+    order_code = f"H{datetime.utcnow().strftime('%H%M')}{random.randint(10, 99)}"
+    item_summary = ", ".join([f"{i.get('quantity', 1)}x {i.get('name', 'Artikel')}" for i in items])[:120]
+    payment_label = None
+    if payload.payment_method:
+        payment_label = {
+            "CASH": "Bar",
+            "PAYPAL": "PayPal",
+            "STRIPE": "Karte",
+            "CARD_AT_DOOR": "Karte vor Ort",
+        }.get(payload.payment_method, payload.payment_method.replace("_", " "))
+    intro = f"Bestellung {order_code} erhalten ✅\n{item_summary}\nGesamt: {total_str} €"
+    if payment_label:
+        intro = f"{intro}\nZahlung: {payment_label}"
+
+    updates = [
+        intro,
+        "Zubereitung gestartet. Dauer ca. 15–20 Min.",
+        "Fahrer unterwegs 🚴" if order_type == "DELIVERY" else "Abholbereit 🎉",
+        "Guten Appetit! Wenn alles passt, antworte gerne mit ⭐⭐⭐⭐⭐.",
+    ]
+    await append_history(tenant_id, payload.session_id, [AIMessage(content=msg) for msg in updates])
+    return {"order_code": order_code, "messages": [{"role": "ai", "content": msg} for msg in updates]}

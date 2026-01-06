@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { Calendar, CreditCard, Layers, Palette, Settings as SettingsIcon, Truck, Users } from "lucide-react";
 import { useForm } from "react-hook-form";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -12,6 +13,9 @@ import { PageToolbar } from "@/components/layout/page-toolbar";
 import { api } from "@/lib/api";
 import type { TenantSettings } from "@/hooks/use-tenant-settings";
 import { useVertical } from "@/hooks/use-vertical";
+import { buildTestOrder, normalizePrintingConfig, printReceipt } from "@/lib/printing";
+import { getFeatureFlagsForVertical } from "@/config/feature-flags";
+import { getSettingsConfig, SettingsTabId } from "@/config/settings-config";
 
 type SettingsForm = TenantSettings & {
   minimum_order_eur?: string;
@@ -26,6 +30,9 @@ const FEATURE_PRESETS: Record<string, Record<string, boolean>> = {
     drivers: true,
     appointments: true,
     inbox: true,
+    requests: true,
+    quotes: false,
+    invoices: false,
     menu_manage: true,
     menu_upload_csv: false,
     settings_access: true,
@@ -52,6 +59,9 @@ const FEATURE_PRESETS: Record<string, Record<string, boolean>> = {
     drivers: true,
     appointments: true,
     inbox: true,
+    requests: true,
+    quotes: false,
+    invoices: false,
     menu_manage: true,
     menu_upload_csv: true,
     settings_access: true,
@@ -74,9 +84,98 @@ const FEATURE_PRESETS: Record<string, Record<string, boolean>> = {
   },
 };
 
+const TAB_ICONS: Record<SettingsTabId, typeof SettingsIcon> = {
+  general: SettingsIcon,
+  payments: CreditCard,
+  delivery: Truck,
+  appointments: Calendar,
+  handover: Users,
+  branding: Palette,
+  features: Layers,
+};
+
+const CATEGORY_LABELS: Record<string, string> = {
+  core: "Kernmodule",
+  orders: "Orders",
+  requests: "Anfragen",
+  reports: "Berichte",
+  broadcasts: "Broadcasts",
+  reviews: "Feedback",
+  templates: "Templates",
+  automation: "Automation",
+  delivery: "Lieferung",
+  menu: "Speisekarte",
+  voice: "Voice",
+};
+
+const CATEGORY_ORDER = [
+  "core",
+  "orders",
+  "requests",
+  "reports",
+  "broadcasts",
+  "reviews",
+  "templates",
+  "automation",
+  "voice",
+  "delivery",
+  "menu",
+];
+
+const filterFeatureFlags = (values: Record<string, any> | undefined, allowedKeys: string[]) => {
+  if (!values) return {};
+  const allowed = new Set(allowedKeys);
+  return Object.fromEntries(Object.entries(values).filter(([key]) => allowed.has(key)));
+};
+
+const VOICE_BLUEPRINT_OPTIONS: Record<string, { value: string; label: string }[]> = {
+  gastro: [{ value: "GASTRO", label: "Gastronomie (Bestellung & Reservierung)" }],
+  handwerk: [
+    { value: "HANDWERK", label: "Handwerk (Anfrage & Rückruf)" },
+    { value: "SERVICE", label: "Service (Anfrage & Termin)" },
+  ],
+  fahrschule: [{ value: "FAHRSCHULE", label: "Fahrschule (Info & Termin)" }],
+};
+
+const VOICE_POLICY_OPTIONS = [
+  { value: "only_if_voice_in", label: "Nur wenn Kunde eine Sprachnachricht sendet" },
+  { value: "always", label: "Immer als Sprachnachricht antworten" },
+  { value: "never", label: "Nie als Sprachnachricht antworten" },
+];
+
+const VOICE_LINK_OPTIONS = [
+  { value: "text_only", label: "Nur Text senden" },
+  { value: "intro_then_link", label: "Kurzer Satz + Link" },
+];
+
+const VOICE_TOOL_SETS: Record<string, { id: string; label: string }[]> = {
+  gastro: [
+    { id: "menu_link", label: "Speisekarte senden" },
+    { id: "reservation_request", label: "Reservierung anfragen" },
+    { id: "order_status", label: "Bestellstatus" },
+    { id: "handover", label: "Mensch übernehmen lassen" },
+  ],
+  handwerk: [
+    { id: "intake", label: "Auftrag aufnehmen" },
+    { id: "photo_request", label: "Fotos anfordern" },
+    { id: "callback_request", label: "Rückruf vereinbaren" },
+    { id: "handover", label: "Mensch übernehmen lassen" },
+  ],
+  fahrschule: [
+    { id: "course_info", label: "Infos & Preise" },
+    { id: "booking_request", label: "Termin anfragen" },
+    { id: "handover", label: "Mensch übernehmen lassen" },
+  ],
+};
+
 export const SettingsPage = () => {
   const queryClient = useQueryClient();
-  const { vertical } = useVertical();
+  const { vertical, verticalId } = useVertical();
+  const settingsConfig = useMemo(() => getSettingsConfig(verticalId), [verticalId]);
+  const visibleFeatureFlags = useMemo(
+    () => getFeatureFlagsForVertical(verticalId).filter((flag) => settingsConfig.featureFlags.includes(flag.id)),
+    [verticalId, settingsConfig.featureFlags],
+  );
   const {
     register,
     handleSubmit,
@@ -85,11 +184,20 @@ export const SettingsPage = () => {
     setValue,
     formState: { errors },
   } = useForm<SettingsForm>();
+  const messageStorageMode = watch("message_storage_mode") || "redacted";
+  const messageRetentionDays = watch("message_retention_days") || 30;
   const [statusMessage, setStatusMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [deliveryTestLoading, setDeliveryTestLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<
-    "general" | "payments" | "delivery" | "appointments" | "handover" | "branding" | "features"
-  >("general");
+  const [waConnect, setWaConnect] = useState<{
+    whatsapp_phone_id: string;
+    whatsapp_waba_id: string;
+    connected: boolean;
+  }>({ whatsapp_phone_id: "", whatsapp_waba_id: "", connected: false });
+  const [waSaving, setWaSaving] = useState(false);
+  const [waTestPhone, setWaTestPhone] = useState("");
+  const [waTestSending, setWaTestSending] = useState(false);
+  const [waError, setWaError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(settingsConfig.tabs[0]?.id || "general");
 
   const { data } = useQuery({
     queryKey: ["settings"],
@@ -123,7 +231,16 @@ export const SettingsPage = () => {
       formData.append("paypal_client_secret", values.payment_config?.paypal_client_secret || "");
       formData.append("paypal_sandbox_enabled", String(values.payment_config?.paypal_sandbox_enabled ?? true));
       formData.append("sells_alcohol", String(values.payment_config?.sells_alcohol ?? false));
-      formData.append("feature_flags", JSON.stringify(values.feature_flags || {}));
+      formData.append("consent_policy_url", values.consent_policy_url || "");
+      formData.append("consent_policy_version", values.consent_policy_version || "");
+      formData.append("consent_require_whatsapp", String(values.consent_require_whatsapp ?? true));
+      formData.append("consent_require_llm_text", String(values.consent_require_llm_text ?? true));
+      formData.append("consent_require_llm_voice", String(values.consent_require_llm_voice ?? true));
+      formData.append("consent_require_llm_vision", String(values.consent_require_llm_vision ?? true));
+      formData.append("message_storage_mode", values.message_storage_mode || "redacted");
+      formData.append("message_retention_days", String(values.message_retention_days ?? 30));
+      const sanitizedFeatureFlags = filterFeatureFlags(values.feature_flags, settingsConfig.allowedFeatureFlags);
+      formData.append("feature_flags", JSON.stringify(sanitizedFeatureFlags));
       formData.append("ui_theme", JSON.stringify(values.ui_theme || {}));
       formData.append("appointment_mode", values.appointment_mode || "NONE");
       formData.append("appointment_provider_url", values.appointment_provider_url || "");
@@ -151,33 +268,93 @@ export const SettingsPage = () => {
   const paymentConfig = watch("payment_config");
   const deliveryProvider = watch("delivery_provider");
   const featureFlags = watch("feature_flags");
+  const ownerSummaryMode = watch("voice_config.owner_summary_mode") || "TEXT";
+  const ownerSummaryEmergencyOnly = watch("voice_config.owner_summary_emergency_only") ?? true;
+  const whatsappBusinessNumber = watch("whatsapp_business_number");
   const deliveryEnabled = featureFlags?.delivery !== false;
   const appointmentsEnabled = featureFlags?.appointments !== false;
-  const inboxEnabled = featureFlags?.inbox !== false;
-  const reportsEnabled = featureFlags?.reports !== false;
-  const broadcastsEnabled = featureFlags?.broadcasts !== false;
-  const templatesEnabled = featureFlags?.notifications_templates !== false;
-  const botSimulatorEnabled = featureFlags?.bot_simulator !== false;
-  const voiceAssistantEnabled = featureFlags?.voice_assistant !== false;
   const uiTheme = watch("ui_theme");
+  const embeddedSignupUrl = import.meta.env.VITE_WHATSAPP_EMBEDDED_SIGNUP_URL;
+  const waOpenLink = useMemo(() => {
+    const raw = (whatsappBusinessNumber || "").trim();
+    const digits = raw.replace(/[^\d]/g, "");
+    if (!digits) return "";
+    return `https://wa.me/${digits}`;
+  }, [whatsappBusinessNumber]);
   const presetKey = (() => {
     if (!featureFlags) return "custom";
-    const matches = (preset: Record<string, boolean>) =>
-      Object.keys(preset).every((key) => (featureFlags?.[key] ?? true) === preset[key]);
+    const matches = (preset: Record<string, boolean>) => {
+      const filteredPreset = filterFeatureFlags(preset, settingsConfig.allowedFeatureFlags);
+      return Object.keys(filteredPreset).every((key) => (featureFlags?.[key] ?? true) === filteredPreset[key]);
+    };
     if (matches(FEATURE_PRESETS.lite)) return "lite";
     if (matches(FEATURE_PRESETS.pro)) return "pro";
     return "custom";
   })();
 
+  const availableTabs = useMemo(() => {
+    return settingsConfig.tabs.filter((tab) => {
+      if (!tab.requiresFlag) return true;
+      return (featureFlags?.[tab.requiresFlag] ?? true) !== false;
+    });
+  }, [settingsConfig.tabs, featureFlags]);
+
+  const sectionsForTab = useMemo(() => {
+    return new Set(settingsConfig.sectionsByTab[activeTab] || []);
+  }, [settingsConfig.sectionsByTab, activeTab]);
+
+  const featureFlagsByCategory = useMemo(() => {
+    return visibleFeatureFlags.reduce<Record<string, typeof visibleFeatureFlags>>((acc, flag) => {
+      acc[flag.category] = acc[flag.category] || [];
+      acc[flag.category].push(flag);
+      return acc;
+    }, {});
+  }, [visibleFeatureFlags]);
+
+  const applyPreset = (preset: Record<string, boolean>) => {
+    const filteredPreset = filterFeatureFlags(preset, settingsConfig.allowedFeatureFlags);
+    setValue("feature_flags", { ...(featureFlags || {}), ...filteredPreset });
+  };
+
+  const getFlagValue = (flagId: string) => {
+    const current = featureFlags?.[flagId];
+    if (current === undefined) {
+      return flagId === "quotes" || flagId === "invoices" ? false : true;
+    }
+    return current;
+  };
+
   useEffect(() => {
     if (data) {
+      const baseFeatureFlags = {
+        printing_enabled: false,
+        printing_auto: false,
+        printing_on_accept: false,
+        printing_provider: "rawbt",
+        printing_paper_width: "58mm",
+        printing_show_phone: true,
+        printing_header: "",
+        orders_auto_archive_enabled: true,
+        orders_grace_hours: 4,
+        orders_new_unpaid_ttl_hours: 8,
+        orders_archive_action: "CANCELLED",
+        requests: data.feature_flags?.requests ?? true,
+        quotes: data.feature_flags?.quotes ?? false,
+        invoices: data.feature_flags?.invoices ?? false,
+        ...(data.feature_flags || {}),
+      };
+      const sanitizedFeatureFlags = filterFeatureFlags(baseFeatureFlags, settingsConfig.allowedFeatureFlags);
       reset({
         ...data,
         minimum_order_eur: ((data.minimum_order_cents || 0) / 100).toFixed(2),
         delivery_fee_eur: ((data.delivery_fee_cents || 0) / 100).toFixed(2),
-        feature_flags: data.feature_flags || {},
+        feature_flags: sanitizedFeatureFlags,
         ui_theme: data.ui_theme || {},
-        voice_config: data.voice_config || {},
+        voice_config: {
+          owner_summary_mode: "TEXT",
+          owner_summary_emergency_only: true,
+          ...(data.voice_config || {}),
+        },
         appointment_mode: data.appointment_mode || "NONE",
         appointment_provider_url: data.appointment_provider_url || "",
         appointment_slot_minutes: data.appointment_slot_minutes ?? 90,
@@ -203,6 +380,14 @@ export const SettingsPage = () => {
           sells_alcohol: false,
           ...(data.payment_config || {}),
         },
+        consent_policy_url: data.consent_policy_url || "",
+        consent_policy_version: data.consent_policy_version || "",
+        consent_require_whatsapp: data.consent_require_whatsapp ?? true,
+        consent_require_llm_text: data.consent_require_llm_text ?? true,
+        consent_require_llm_voice: data.consent_require_llm_voice ?? true,
+        consent_require_llm_vision: data.consent_require_llm_vision ?? true,
+        message_storage_mode: data.message_storage_mode || "redacted",
+        message_retention_days: data.message_retention_days ?? 30,
       });
     }
   }, [data, reset]);
@@ -211,42 +396,27 @@ export const SettingsPage = () => {
     const timer = window.setTimeout(() => setStatusMessage(null), 3000);
     return () => window.clearTimeout(timer);
   }, [statusMessage]);
+
   useEffect(() => {
-    if (!deliveryEnabled && activeTab === "delivery") {
-      setActiveTab("general");
-    }
-  }, [deliveryEnabled, activeTab]);
+    api
+      .get("/api/whatsapp/connect")
+      .then((res) => {
+        const payload = res.data || {};
+        setWaConnect({
+          whatsapp_phone_id: payload.whatsapp_phone_id || "",
+          whatsapp_waba_id: payload.whatsapp_waba_id || "",
+          connected: Boolean(payload.connected),
+        });
+      })
+      .catch(() => {
+        // optional: ignore if not available
+      });
+  }, []);
   useEffect(() => {
-    if (!appointmentsEnabled && activeTab === "appointments") {
-      setActiveTab("general");
+    if (!availableTabs.find((tab) => tab.id === activeTab)) {
+      setActiveTab(availableTabs[0]?.id || "general");
     }
-  }, [appointmentsEnabled, activeTab]);
-  useEffect(() => {
-    if (
-      !reportsEnabled &&
-      !broadcastsEnabled &&
-      !templatesEnabled &&
-      !botSimulatorEnabled &&
-      !voiceAssistantEnabled &&
-      !inboxEnabled &&
-      activeTab === "features"
-    ) {
-      setActiveTab("general");
-    }
-  }, [
-    reportsEnabled,
-    broadcastsEnabled,
-    templatesEnabled,
-    botSimulatorEnabled,
-    voiceAssistantEnabled,
-    inboxEnabled,
-    activeTab,
-  ]);
-  useEffect(() => {
-    if (!reportsEnabled && activeTab === "features") {
-      setActiveTab("general");
-    }
-  }, [reportsEnabled, activeTab]);
+  }, [availableTabs, activeTab]);
 
   const onSubmit = (vals: SettingsForm) => {
     const primary = vals.ui_theme?.primary_color?.trim();
@@ -273,53 +443,25 @@ export const SettingsPage = () => {
     }
   };
 
-  const tabButton = (key: typeof activeTab, label: string) => (
-    <Button key={key} size="sm" variant={activeTab === key ? "primary" : "secondary"} onClick={() => setActiveTab(key)}>
-      {label}
-    </Button>
-  );
-
   return (
     <div className="space-y-6">
       <PageToolbar
         title="Einstellungen"
-        subtitle="Konfiguration für Menü, Zahlungen, Termine und Automationen."
-        filters={[
-          <Button key="general" size="sm" variant={activeTab === "general" ? "primary" : "secondary"} onClick={() => setActiveTab("general")}>
-            <SettingsIcon className="h-4 w-4 mr-2" />
-            Allgemein
-          </Button>,
-          <Button key="payments" size="sm" variant={activeTab === "payments" ? "primary" : "secondary"} onClick={() => setActiveTab("payments")}>
-            <CreditCard className="h-4 w-4 mr-2" />
-            Zahlung
-          </Button>,
-          deliveryEnabled ? (
-            <Button key="delivery" size="sm" variant={activeTab === "delivery" ? "primary" : "secondary"} onClick={() => setActiveTab("delivery")}>
-              <Truck className="h-4 w-4 mr-2" />
-              Lieferung
+        subtitle={settingsConfig.subtitle}
+        filters={availableTabs.map((tab) => {
+          const Icon = TAB_ICONS[tab.id] || SettingsIcon;
+          return (
+            <Button
+              key={tab.id}
+              size="sm"
+              variant={activeTab === tab.id ? "primary" : "secondary"}
+              onClick={() => setActiveTab(tab.id)}
+            >
+              <Icon className="h-4 w-4 mr-2" />
+              {tab.label}
             </Button>
-          ) : null,
-          appointmentsEnabled ? (
-            <Button key="appointments" size="sm" variant={activeTab === "appointments" ? "primary" : "secondary"} onClick={() => setActiveTab("appointments")}>
-              <Calendar className="h-4 w-4 mr-2" />
-              Termine
-            </Button>
-          ) : null,
-          <Button key="handover" size="sm" variant={activeTab === "handover" ? "primary" : "secondary"} onClick={() => setActiveTab("handover")}>
-            <Users className="h-4 w-4 mr-2" />
-            Handover
-          </Button>,
-          <Button key="branding" size="sm" variant={activeTab === "branding" ? "primary" : "secondary"} onClick={() => setActiveTab("branding")}>
-            <Palette className="h-4 w-4 mr-2" />
-            Branding
-          </Button>,
-          reportsEnabled || broadcastsEnabled || templatesEnabled || botSimulatorEnabled || voiceAssistantEnabled || inboxEnabled ? (
-            <Button key="features" size="sm" variant={activeTab === "features" ? "primary" : "secondary"} onClick={() => setActiveTab("features")}>
-              <Layers className="h-4 w-4 mr-2" />
-              Module
-            </Button>
-          ) : null,
-        ]}
+          );
+        })}
       />
       {statusMessage ? (
         <div
@@ -337,71 +479,439 @@ export const SettingsPage = () => {
         {activeTab === "general" ? (
           <Card>
           <CardHeader>
-            <CardTitle>💬 Fragen & Antworten (Q&A)</CardTitle>
+            <CardTitle>Grunddaten</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div>
-              <label className="block text-sm font-bold mb-1">Öffnungszeiten</label>
-              <Textarea {...register("opening_hours")} placeholder="z.B. Mo-Fr 11-22 Uhr, Sa 14-23 Uhr" />
-              <p className="text-xs text-slate-500 mt-1">Antwort auf: "Wann habt ihr auf?"</p>
-            </div>
-            <div>
-              <label className="block text-sm font-bold mb-1">Zahlungsmethoden (Text)</label>
-              <Input {...register("payment_methods")} placeholder="z.B. Bar, EC-Karte, PayPal" />
-              <p className="text-xs text-slate-500 mt-1">Antwort auf: "Kann ich mit Karte zahlen?"</p>
-            </div>
-            <div>
-              <label className="block text-sm font-bold mb-1">Rechnungsadresse (Impressum)</label>
-              <Textarea {...register("address_imprint")} placeholder="Rechtliche Adresse für Rechnungen" />
-            </div>
-            <div>
-              <label className="block text-sm font-bold mb-1">WhatsApp Nummer (E.164)</label>
-              <Input {...register("whatsapp_business_number")} placeholder="z.B. 49123456789" />
-              <p className="text-xs text-slate-500 mt-1">
-                Für die Shop-Weiterleitung via wa.me (ohne +, keine Leerzeichen).
-              </p>
-            </div>
-            <div>
-              <label className="block text-sm font-bold mb-1">Mindestbestellwert (EUR)</label>
-              <Input type="number" step="0.01" {...register("minimum_order_eur")} placeholder="z.B. 15.00" />
-              <p className="text-xs text-slate-500 mt-1">Gilt nur für Lieferung.</p>
-            </div>
-            <div>
-              <label className="block text-sm font-bold mb-1">Liefergebühr (EUR)</label>
-              <Input type="number" step="0.01" {...register("delivery_fee_eur")} placeholder="z.B. 2.50" />
-            </div>
-            <div>
-              <label className="block text-sm font-bold mb-1">KI Persona</label>
-              <Textarea {...register("ai_persona_instructions")} placeholder="Sei höflich und effizient." />
-            </div>
-            <div>
-              <label className="block text-sm font-bold mb-1">Sprache (Locale)</label>
-              <Input {...register("locale")} placeholder="de" />
-              <p className="text-xs text-slate-500 mt-1">Z.B. de, en, tr</p>
-            </div>
-            <div>
-              <label className="block text-sm font-bold mb-1">Antwortmodus</label>
-              <select
-                {...register("reply_mode")}
-                className="w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm focus:border-slate-400 focus:outline-none"
-                defaultValue="TEXT"
-              >
-                <option value="TEXT">Text (Standard)</option>
-                <option value="VOICE">Sprachnachricht</option>
-                <option value="BOTH">Text + Sprachnachricht</option>
-              </select>
-              <p className="text-xs text-slate-500 mt-1">Legt fest, ob der Bot als Audio antwortet.</p>
-            </div>
-            <div>
-              <label className="block text-sm font-bold mb-1">MwSt.-Satz (%)</label>
-              <Input type="number" step="0.1" {...register("vat_rate_percent", { valueAsNumber: true })} />
-              <p className="text-xs text-slate-500 mt-1">Standard 19% (Deutschland).</p>
-            </div>
+            {sectionsForTab.has("general_basic") ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                  <span>Diese Angaben werden automatisch in der Wissensbasis genutzt.</span>
+                  <Button asChild size="sm" variant="outline">
+                    <Link to="/dashboard/faq">Wissensbasis öffnen</Link>
+                  </Button>
+                </div>
+                <div>
+                  <label className="block text-sm font-bold mb-1">Öffnungszeiten</label>
+                  <Textarea {...register("opening_hours")} placeholder="z.B. Mo-Fr 11-22 Uhr, Sa 14-23 Uhr" />
+                  <p className="text-xs text-slate-500 mt-1">Wird automatisch beantwortet.</p>
+                </div>
+              </>
+            ) : null}
+            {sectionsForTab.has("general_payment_methods") ? (
+              <div>
+                <label className="block text-sm font-bold mb-1">Zahlungsmethoden (Text)</label>
+                <Input {...register("payment_methods")} placeholder="z.B. Bar, EC-Karte, PayPal" />
+                <p className="text-xs text-slate-500 mt-1">Wird automatisch beantwortet.</p>
+              </div>
+            ) : null}
+            {sectionsForTab.has("general_imprint") ? (
+              <div>
+                <label className="block text-sm font-bold mb-1">Rechnungsadresse (Impressum)</label>
+                <Textarea {...register("address_imprint")} placeholder="Rechtliche Adresse für Rechnungen" />
+              </div>
+            ) : null}
+            {sectionsForTab.has("general_whatsapp") ? (
+              <>
+                <div>
+                  <label className="block text-sm font-bold mb-1">WhatsApp Nummer (E.164)</label>
+                  <Input {...register("whatsapp_business_number")} placeholder="z.B. 49123456789" />
+                  <p className="text-xs text-slate-500 mt-1">
+                    Für die Shop-Weiterleitung via wa.me (ohne +, keine Leerzeichen).
+                  </p>
+                </div>
+                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-bold text-slate-900">WhatsApp Cloud API Verbindung</p>
+                      <p className="text-xs text-slate-500">Erforderlich für automatische Antworten & Bestellungen.</p>
+                    </div>
+                    <span
+                      className={
+                        "rounded-full px-3 py-1 text-[11px] font-semibold " +
+                        (waConnect.connected
+                          ? "bg-emerald-100 text-emerald-700"
+                          : "bg-amber-100 text-amber-700")
+                      }
+                    >
+                      {waConnect.connected ? "Verbunden" : "Nicht verbunden"}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {embeddedSignupUrl ? (
+                      <a
+                        href={embeddedSignupUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center rounded-full border border-[color:var(--accent-200)] bg-[color:var(--accent-50)] px-3 py-1 text-xs font-semibold text-[color:var(--accent-700)] hover:underline"
+                      >
+                        Cloud API verbinden (Meta)
+                      </a>
+                    ) : null}
+                    <a
+                      href={waOpenLink || "#"}
+                      target="_blank"
+                      rel="noreferrer"
+                      className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold ${
+                        waOpenLink
+                          ? "border-slate-200 bg-white text-slate-700 hover:underline"
+                          : "border-slate-100 bg-slate-100 text-slate-400 pointer-events-none"
+                      }`}
+                    >
+                      WhatsApp Business öffnen
+                    </a>
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    Cloud API braucht den Meta‑Signup. Der WhatsApp‑Link öffnet nur den Chat (Fallback‑Setup bleibt in der App).
+                  </p>
+                  <div className="grid gap-3 md:grid-cols-2">
+                    <div>
+                      <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Phone Number ID</label>
+                      <Input
+                        value={waConnect.whatsapp_phone_id}
+                        onChange={(e) => setWaConnect((prev) => ({ ...prev, whatsapp_phone_id: e.target.value }))}
+                        placeholder="z.B. 123456789012345"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">WABA ID</label>
+                      <Input
+                        value={waConnect.whatsapp_waba_id}
+                        onChange={(e) => setWaConnect((prev) => ({ ...prev, whatsapp_waba_id: e.target.value }))}
+                        placeholder="z.B. 987654321098765"
+                      />
+                    </div>
+                  </div>
+                  {waError ? <p className="text-xs text-rose-600">{waError}</p> : null}
+                  <div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={waSaving || !waConnect.whatsapp_phone_id}
+                      onClick={async () => {
+                        try {
+                          setWaSaving(true);
+                          setWaError(null);
+                          const res = await api.post("/api/whatsapp/connect", {
+                            whatsapp_phone_id: waConnect.whatsapp_phone_id,
+                            whatsapp_waba_id: waConnect.whatsapp_waba_id || null,
+                          });
+                          setWaConnect((prev) => ({
+                            ...prev,
+                            connected: Boolean(res.data?.connected),
+                          }));
+                          setStatusMessage({ type: "success", text: "WhatsApp Verbindung gespeichert." });
+                        } catch (err: any) {
+                          setWaError(err?.response?.data?.detail || "Verbindung fehlgeschlagen.");
+                        } finally {
+                          setWaSaving(false);
+                        }
+                      }}
+                    >
+                      {waSaving ? "Speichern..." : "Verbindung speichern"}
+                    </Button>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+                    <p className="text-xs font-semibold text-slate-600">Verbindung testen</p>
+                    <div className="flex flex-wrap gap-2">
+                      <Input
+                        value={waTestPhone}
+                        onChange={(e) => setWaTestPhone(e.target.value)}
+                        placeholder="Testnummer (E.164, z.B. 49123456789)"
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={waTestSending || !waTestPhone}
+                        onClick={async () => {
+                          try {
+                            setWaTestSending(true);
+                            setWaError(null);
+                            await api.post("/api/whatsapp/connect/test", { phone: waTestPhone });
+                            setStatusMessage({ type: "success", text: "Testnachricht gesendet." });
+                          } catch (err: any) {
+                            setWaError(err?.response?.data?.detail || "Test fehlgeschlagen.");
+                          } finally {
+                            setWaTestSending(false);
+                          }
+                        }}
+                      >
+                        {waTestSending ? "Sende..." : "Test senden"}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              </>
+            ) : null}
+            {sectionsForTab.has("general_consent") ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
+                <div>
+                  <p className="text-sm font-bold text-slate-900">Datenschutz & Einwilligung</p>
+                  <p className="text-xs text-slate-500">
+                    Kund:innen muessen vor KI-Antworten zustimmen. Standard: WhatsApp + KI (Text, Sprache, Bilder).
+                  </p>
+                </div>
+                <div className="grid gap-3 md:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Datenschutz-URL</label>
+                    <Input {...register("consent_policy_url")} placeholder="https://deine-domain.de/datenschutz" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Version</label>
+                    <Input {...register("consent_policy_version")} placeholder="v1" />
+                  </div>
+                </div>
+                <div className="grid gap-2 md:grid-cols-2">
+                  <label className="flex items-center gap-2 text-sm font-medium">
+                    <input type="checkbox" {...register("consent_require_whatsapp")} />
+                    WhatsApp Verarbeitung erfordert Opt-in
+                  </label>
+                  <label className="flex items-center gap-2 text-sm font-medium">
+                    <input type="checkbox" {...register("consent_require_llm_text")} />
+                    KI-Text erfordert Opt-in
+                  </label>
+                  <label className="flex items-center gap-2 text-sm font-medium">
+                    <input type="checkbox" {...register("consent_require_llm_voice")} />
+                    KI-Sprache erfordert Opt-in
+                  </label>
+                  <label className="flex items-center gap-2 text-sm font-medium">
+                    <input type="checkbox" {...register("consent_require_llm_vision")} />
+                    KI-Vision erfordert Opt-in
+                  </label>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  {vertical?.id === "gastro"
+                    ? "Tipp: Ohne Einwilligung senden wir nur den Speisekarten-Link."
+                    : "Tipp: Ohne Einwilligung senden wir nur neutrale Infos ohne KI-Antworten."}
+                </p>
+              </div>
+            ) : null}
+            {sectionsForTab.has("general_inbox_privacy") ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
+                <div>
+                  <p className="text-sm font-bold text-slate-900">Posteingang & Speicherung</p>
+                  <p className="text-xs text-slate-500">
+                    Damit der Posteingang nutzbar bleibt, speichern wir Nachrichten kurzzeitig. Kontakt‑Daten bleiben
+                    sichtbar, Inhalte werden standardmässig maskiert.
+                  </p>
+                </div>
+                <div className="grid gap-3 md:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">
+                      Speicher-Modus
+                    </label>
+                    <select
+                      {...register("message_storage_mode")}
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+                    >
+                      <option value="redacted">Empfohlen: Maskiert speichern</option>
+                      <option value="metadata_only">Nur Metadaten (kein Text)</option>
+                      <option value="full">Volltext speichern (nur wenn nötig)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">
+                      Speicherfrist (Tage)
+                    </label>
+                    <Input
+                      type="number"
+                      min={1}
+                      max={365}
+                      {...register("message_retention_days", { valueAsNumber: true })}
+                    />
+                    <p className="text-[11px] text-slate-500 mt-1">Empfehlung: 30 Tage.</p>
+                  </div>
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  Aktuell:{" "}
+                  <span className="font-semibold text-slate-700">
+                    {messageStorageMode === "metadata_only"
+                      ? "Nur Metadaten"
+                      : messageStorageMode === "full"
+                        ? "Volltext"
+                        : "Maskiert"}
+                  </span>
+                  {" · "}
+                  {messageRetentionDays} Tage
+                </div>
+              </div>
+            ) : null}
+            {sectionsForTab.has("general_delivery_fees") ? (
+              <>
+                <div>
+                  <label className="block text-sm font-bold mb-1">Mindestbestellwert (EUR)</label>
+                  <Input type="number" step="0.01" {...register("minimum_order_eur")} placeholder="z.B. 15.00" />
+                  <p className="text-xs text-slate-500 mt-1">Gilt nur für Lieferung.</p>
+                </div>
+                <div>
+                  <label className="block text-sm font-bold mb-1">Liefergebühr (EUR)</label>
+                  <Input type="number" step="0.01" {...register("delivery_fee_eur")} placeholder="z.B. 2.50" />
+                </div>
+              </>
+            ) : null}
+            {sectionsForTab.has("general_orders_archive") ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
+                <div>
+                  <p className="text-sm font-bold text-slate-900">Automatisch archivieren</p>
+                  <p className="text-xs text-slate-500">Räumt alte Bestellungen nach der Zeit automatisch weg.</p>
+                </div>
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  <input type="checkbox" {...register("feature_flags.orders_auto_archive_enabled")} />
+                  Auto‑Archivierung aktiv
+                </label>
+                <div className="grid gap-3 md:grid-cols-3">
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Nachlieferung (Std.)</label>
+                    <Input
+                      type="number"
+                      step="1"
+                      {...register("feature_flags.orders_grace_hours", { valueAsNumber: true })}
+                    />
+                    <p className="text-[11px] text-slate-500 mt-1">Wie lange nach Wunschzeit sichtbar.</p>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">
+                      Neue unbezahlt (Std.)
+                    </label>
+                    <Input
+                      type="number"
+                      step="1"
+                      {...register("feature_flags.orders_new_unpaid_ttl_hours", { valueAsNumber: true })}
+                    />
+                    <p className="text-[11px] text-slate-500 mt-1">Nur wenn kein Wunschzeitpunkt gesetzt.</p>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Aktion</label>
+                    <select
+                      {...register("feature_flags.orders_archive_action")}
+                      className="w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm focus:border-slate-400 focus:outline-none"
+                    >
+                      <option value="CANCELLED">Stornieren</option>
+                      <option value="DONE">Als erledigt</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+            {sectionsForTab.has("general_ai_persona") ? (
+              <div>
+                <label className="block text-sm font-bold mb-1">KI Persona</label>
+                <Textarea {...register("ai_persona_instructions")} placeholder="Sei höflich und effizient." />
+              </div>
+            ) : null}
+            {sectionsForTab.has("general_locale") ? (
+              <div>
+                <label className="block text-sm font-bold mb-1">Sprache (Locale)</label>
+                <Input {...register("locale")} placeholder="de" />
+                <p className="text-xs text-slate-500 mt-1">Z.B. de, en, tr</p>
+              </div>
+            ) : null}
+            {sectionsForTab.has("general_reply_mode") ? (
+              <div>
+                <label className="block text-sm font-bold mb-1">Antwortmodus</label>
+                <select
+                  {...register("reply_mode")}
+                  className="w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm focus:border-slate-400 focus:outline-none"
+                  defaultValue="TEXT"
+                >
+                  <option value="TEXT">Text (Standard)</option>
+                  <option value="VOICE">Sprachnachricht</option>
+                  <option value="BOTH">Text + Sprachnachricht</option>
+                </select>
+                <p className="text-xs text-slate-500 mt-1">Legt fest, ob der Bot als Audio antwortet.</p>
+              </div>
+            ) : null}
+            {sectionsForTab.has("general_vat") ? (
+              <div>
+                <label className="block text-sm font-bold mb-1">MwSt.-Satz (%)</label>
+                <Input type="number" step="0.1" {...register("vat_rate_percent", { valueAsNumber: true })} />
+                <p className="text-xs text-slate-500 mt-1">Standard 19% (Deutschland).</p>
+              </div>
+            ) : null}
+            {sectionsForTab.has("general_printing") ? (
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm font-bold">Bon & Drucker</p>
+                    <p className="text-xs text-slate-500">Küchenbon für Fahrer & Bonpflicht.</p>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-600">
+                    <input type="checkbox" {...register("feature_flags.printing_enabled")} />
+                    Aktiv
+                  </label>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Drucker-Modus</label>
+                  <select
+                    {...register("feature_flags.printing_provider")}
+                    className="w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm focus:border-slate-400 focus:outline-none"
+                  >
+                    <option value="rawbt">Android + RawBT (empfohlen)</option>
+                    <option value="browser">Browser drucken</option>
+                  </select>
+                  <p className="text-xs text-slate-500 mt-1">RawBT nutzt Android-Intent und druckt sofort.</p>
+                </div>
+                <div className="grid gap-3 md:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Papierbreite</label>
+                    <select
+                      {...register("feature_flags.printing_paper_width")}
+                      className="w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm focus:border-slate-400 focus:outline-none"
+                    >
+                      <option value="58mm">58mm (Standard)</option>
+                      <option value="80mm">80mm (breit)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Bon Titel</label>
+                    <Input {...register("feature_flags.printing_header")} placeholder="z.B. Ali's Imbiss" />
+                  </div>
+                </div>
+                <div className="grid gap-3 md:grid-cols-2">
+                  <label className="flex items-center gap-2 text-sm font-medium">
+                    <input type="checkbox" {...register("feature_flags.printing_auto")} />
+                    Auto-Druck bei neuen Bestellungen
+                  </label>
+                  <label className="flex items-center gap-2 text-sm font-medium">
+                    <input type="checkbox" {...register("feature_flags.printing_show_phone")} />
+                    Kundentelefon anzeigen
+                  </label>
+                </div>
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  <input type="checkbox" {...register("feature_flags.printing_on_accept")} />
+                  Beim Annehmen drucken (Kitchen Screen)
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      const config = normalizePrintingConfig(watch("feature_flags") || {});
+                      printReceipt(
+                        buildTestOrder(),
+                        {
+                          ...config,
+                          imprintText: watch("address_imprint") || "",
+                          vatRate: watch("vat_rate_percent") || 19,
+                        },
+                      );
+                    }}
+                  >
+                    Testdruck
+                  </Button>
+                  <Button type="button" variant="ghost" onClick={() => window.location.assign("/dashboard/printing")}>
+                    Drucker einrichten
+                  </Button>
+                  <div className="text-xs text-slate-500">
+                    Für Android: RawBT installieren und Bluetooth-Drucker koppeln.
+                  </div>
+                </div>
+              </div>
+            ) : null}
           </CardContent>
         </Card>
         ) : null}
 
-        {activeTab === "payments" ? (
+        {activeTab === "payments" && sectionsForTab.has("payments_methods") ? (
           <Card>
           <CardHeader>
             <CardTitle>💳 Zahlungsmethoden</CardTitle>
@@ -474,7 +984,7 @@ export const SettingsPage = () => {
         </Card>
         ) : null}
 
-        {deliveryEnabled && activeTab === "delivery" ? (
+        {activeTab === "delivery" && deliveryEnabled && sectionsForTab.has("delivery_integration") ? (
           <Card>
           <CardHeader>
             <CardTitle>🚚 Fahrer-Integration</CardTitle>
@@ -550,7 +1060,7 @@ export const SettingsPage = () => {
         </Card>
         ) : null}
 
-        {appointmentsEnabled && activeTab === "appointments" ? (
+        {activeTab === "appointments" && appointmentsEnabled && sectionsForTab.has("appointments_config") ? (
           <Card>
           <CardHeader>
             <CardTitle>📅 Termine & Reservierungen</CardTitle>
@@ -613,7 +1123,7 @@ export const SettingsPage = () => {
         </Card>
         ) : null}
 
-        {activeTab === "handover" ? (
+        {activeTab === "handover" && sectionsForTab.has("handover_config") ? (
           <Card>
           <CardHeader>
             <CardTitle>🧑‍💼 Human Handover</CardTitle>
@@ -633,11 +1143,37 @@ export const SettingsPage = () => {
                 0 = kein automatisches Zurückschalten.
               </p>
             </div>
+            <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
+              <div>
+                <p className="text-sm font-semibold text-slate-800">Owner‑Summary als Sprachnachricht</p>
+                <p className="text-xs text-slate-500">Standard bleibt Text; Voice ist optional.</p>
+              </div>
+              <Checkbox
+                checked={ownerSummaryMode === "VOICE"}
+                onCheckedChange={(checked) =>
+                  setValue("voice_config.owner_summary_mode", checked ? "VOICE" : "TEXT")
+                }
+                className="h-5 w-5 accent-slate-900"
+              />
+            </div>
+            <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
+              <div>
+                <p className="text-sm font-semibold text-slate-800">Nur bei Notfällen</p>
+                <p className="text-xs text-slate-500">Voice‑Summary nur bei hoher Dringlichkeit.</p>
+              </div>
+              <Checkbox
+                checked={ownerSummaryEmergencyOnly}
+                onCheckedChange={(checked) =>
+                  setValue("voice_config.owner_summary_emergency_only", Boolean(checked))
+                }
+                className="h-5 w-5 accent-slate-900"
+              />
+            </div>
           </CardContent>
         </Card>
         ) : null}
 
-        {activeTab === "branding" ? (
+        {activeTab === "branding" && sectionsForTab.has("branding_config") ? (
           <Card>
           <CardHeader>
             <CardTitle>🎨 Branding & Design</CardTitle>
@@ -753,18 +1289,18 @@ export const SettingsPage = () => {
         </Card>
         ) : null}
 
-        {(reportsEnabled || broadcastsEnabled || templatesEnabled || botSimulatorEnabled || voiceAssistantEnabled || inboxEnabled) && activeTab === "features" ? (
+        {activeTab === "features" && sectionsForTab.has("feature_flags") ? (
           <Card>
           <CardHeader>
             <CardTitle>🧩 Module & Feature Flags</CardTitle>
           </CardHeader>
-          <CardContent className="space-y-4">
+          <CardContent className="space-y-6">
             <div className="flex flex-wrap gap-2">
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => setValue("feature_flags", { ...(featureFlags || {}), ...FEATURE_PRESETS.lite })}
+                onClick={() => applyPreset(FEATURE_PRESETS.lite)}
               >
                 Preset: Lite
               </Button>
@@ -772,7 +1308,7 @@ export const SettingsPage = () => {
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => setValue("feature_flags", { ...(featureFlags || {}), ...FEATURE_PRESETS.pro })}
+                onClick={() => applyPreset(FEATURE_PRESETS.pro)}
               >
                 Preset: Pro
               </Button>
@@ -788,332 +1324,35 @@ export const SettingsPage = () => {
                 Preset: {presetKey === "custom" ? "Custom" : presetKey === "lite" ? "Lite" : "Pro"}
               </span>
             </div>
-            <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-              <div>
-                <p className="text-sm font-semibold text-slate-800">Berichte</p>
-                <p className="text-xs text-slate-500">Zeigt Auswertungen und Steuerberichte.</p>
-              </div>
-              <Checkbox
-                checked={featureFlags?.reports ?? true}
-                onCheckedChange={(checked) => setValue("feature_flags", { ...(featureFlags || {}), reports: checked })}
-                className="h-5 w-5 accent-slate-900"
-              />
-            </div>
-            <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-              <div>
-                <p className="text-sm font-semibold text-slate-800">Termine</p>
-                <p className="text-xs text-slate-500">Reservierungen / Buchungsanfragen.</p>
-              </div>
-              <Checkbox
-                checked={featureFlags?.appointments ?? true}
-                onCheckedChange={(checked) =>
-                  setValue("feature_flags", { ...(featureFlags || {}), appointments: checked })
-                }
-                className="h-5 w-5 accent-slate-900"
-              />
-            </div>
-            <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-              <div>
-                <p className="text-sm font-semibold text-slate-800">Posteingang</p>
-                <p className="text-xs text-slate-500">Chat-Übersicht & Human Handover.</p>
-              </div>
-              <Checkbox
-                checked={featureFlags?.inbox ?? true}
-                onCheckedChange={(checked) => setValue("feature_flags", { ...(featureFlags || {}), inbox: checked })}
-                className="h-5 w-5 accent-slate-900"
-              />
-            </div>
-            <div className="grid gap-3 md:grid-cols-2">
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-800">Reports: Abgeschlossen</p>
-                  <p className="text-xs text-slate-500">Liste der erledigten Bestellungen.</p>
+            {CATEGORY_ORDER.map((category) => {
+              const flags = featureFlagsByCategory[category] || [];
+              if (!flags.length) return null;
+              return (
+                <div key={category} className="space-y-3">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+                    {CATEGORY_LABELS[category] || category}
+                  </p>
+                  {flags.map((flag) => (
+                    <div key={flag.id} className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
+                      <div>
+                        <p className="text-sm font-semibold text-slate-800">{flag.label}</p>
+                        <p className="text-xs text-slate-500">{flag.description}</p>
+                        {flag.id === "settings_access" ? (
+                          <p className="text-xs text-amber-600">Hinweis: Aktiv lassen, sonst kein Zugriff.</p>
+                        ) : null}
+                      </div>
+                      <Checkbox
+                        checked={getFlagValue(flag.id)}
+                        onCheckedChange={(checked) =>
+                          setValue("feature_flags", { ...(featureFlags || {}), [flag.id]: checked })
+                        }
+                        className="h-5 w-5 accent-slate-900"
+                      />
+                    </div>
+                  ))}
                 </div>
-                <Checkbox
-                  checked={featureFlags?.reports_done ?? true}
-                  onCheckedChange={(checked) =>
-                    setValue("feature_flags", { ...(featureFlags || {}), reports_done: checked })
-                  }
-                  className="h-5 w-5 accent-slate-900"
-                />
-              </div>
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-800">Reports: Feedback</p>
-                  <p className="text-xs text-slate-500">Bewertungen & Opt-out.</p>
-                </div>
-                <Checkbox
-                  checked={featureFlags?.reports_feedback ?? true}
-                  onCheckedChange={(checked) =>
-                    setValue("feature_flags", { ...(featureFlags || {}), reports_feedback: checked })
-                  }
-                  className="h-5 w-5 accent-slate-900"
-                />
-              </div>
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-800">Reports: Steuerbericht</p>
-                  <p className="text-xs text-slate-500">MwSt.-Auswertung und Export.</p>
-                </div>
-                <Checkbox
-                  checked={featureFlags?.reports_tax ?? true}
-                  onCheckedChange={(checked) =>
-                    setValue("feature_flags", { ...(featureFlags || {}), reports_tax: checked })
-                  }
-                  className="h-5 w-5 accent-slate-900"
-                />
-              </div>
-            </div>
-            <div className="grid gap-3 md:grid-cols-2">
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-800">Reviews: Übersicht</p>
-                  <p className="text-xs text-slate-500">Bewertungen & Filterliste.</p>
-                </div>
-                <Checkbox
-                  checked={featureFlags?.reviews_list ?? true}
-                  onCheckedChange={(checked) =>
-                    setValue("feature_flags", { ...(featureFlags || {}), reviews_list: checked })
-                  }
-                  className="h-5 w-5 accent-slate-900"
-                />
-              </div>
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-800">Reviews: Metriken</p>
-                  <p className="text-xs text-slate-500">Sterne, Durchschnitt, Trends.</p>
-                </div>
-                <Checkbox
-                  checked={featureFlags?.reviews_metrics ?? true}
-                  onCheckedChange={(checked) =>
-                    setValue("feature_flags", { ...(featureFlags || {}), reviews_metrics: checked })
-                  }
-                  className="h-5 w-5 accent-slate-900"
-                />
-              </div>
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-800">Reviews: Opt-Outs</p>
-                  <p className="text-xs text-slate-500">Marketing-Abmeldungen anzeigen.</p>
-                </div>
-                <Checkbox
-                  checked={featureFlags?.reviews_optouts ?? true}
-                  onCheckedChange={(checked) =>
-                    setValue("feature_flags", { ...(featureFlags || {}), reviews_optouts: checked })
-                  }
-                  className="h-5 w-5 accent-slate-900"
-                />
-              </div>
-            </div>
-            <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-              <div>
-                <p className="text-sm font-semibold text-slate-800">Broadcasts</p>
-                <p className="text-xs text-slate-500">Kampagnen und WhatsApp-Massenversand.</p>
-              </div>
-              <Checkbox
-                checked={featureFlags?.broadcasts ?? true}
-                onCheckedChange={(checked) =>
-                  setValue("feature_flags", { ...(featureFlags || {}), broadcasts: checked })
-                }
-                className="h-5 w-5 accent-slate-900"
-              />
-            </div>
-            <div className="grid gap-3 md:grid-cols-2">
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-800">Broadcasts: Erstellen</p>
-                  <p className="text-xs text-slate-500">Neue Kampagnen anlegen.</p>
-                </div>
-                <Checkbox
-                  checked={featureFlags?.broadcasts_create ?? true}
-                  onCheckedChange={(checked) =>
-                    setValue("feature_flags", { ...(featureFlags || {}), broadcasts_create: checked })
-                  }
-                  className="h-5 w-5 accent-slate-900"
-                />
-              </div>
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-800">Broadcasts: Vorschau</p>
-                  <p className="text-xs text-slate-500">Kosten & Empfänger anzeigen.</p>
-                </div>
-                <Checkbox
-                  checked={featureFlags?.broadcasts_preview ?? true}
-                  onCheckedChange={(checked) =>
-                    setValue("feature_flags", { ...(featureFlags || {}), broadcasts_preview: checked })
-                  }
-                  className="h-5 w-5 accent-slate-900"
-                />
-              </div>
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-800">Broadcasts: Versand</p>
-                  <p className="text-xs text-slate-500">Kampagnen live senden.</p>
-                </div>
-                <Checkbox
-                  checked={featureFlags?.broadcasts_send ?? true}
-                  onCheckedChange={(checked) =>
-                    setValue("feature_flags", { ...(featureFlags || {}), broadcasts_send: checked })
-                  }
-                  className="h-5 w-5 accent-slate-900"
-                />
-              </div>
-            </div>
-            <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-              <div>
-                <p className="text-sm font-semibold text-slate-800">Feedback</p>
-                <p className="text-xs text-slate-500">Bewertungen und Review-Ansicht.</p>
-              </div>
-              <Checkbox
-                checked={featureFlags?.reviews ?? true}
-                onCheckedChange={(checked) => setValue("feature_flags", { ...(featureFlags || {}), reviews: checked })}
-                className="h-5 w-5 accent-slate-900"
-              />
-            </div>
-            <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-              <div>
-                <p className="text-sm font-semibold text-slate-800">Bot Simulator</p>
-                <p className="text-xs text-slate-500">Interner Test-Chat für Teams.</p>
-              </div>
-              <Checkbox
-                checked={featureFlags?.bot_simulator ?? true}
-                onCheckedChange={(checked) =>
-                  setValue("feature_flags", { ...(featureFlags || {}), bot_simulator: checked })
-                }
-                className="h-5 w-5 accent-slate-900"
-              />
-            </div>
-            <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-              <div>
-                <p className="text-sm font-semibold text-slate-800">Telefon-Assistent</p>
-                <p className="text-xs text-slate-500">Voice AI im Dashboard steuern.</p>
-              </div>
-              <Checkbox
-                checked={featureFlags?.voice_assistant ?? true}
-                onCheckedChange={(checked) =>
-                  setValue("feature_flags", { ...(featureFlags || {}), voice_assistant: checked })
-                }
-                className="h-5 w-5 accent-slate-900"
-              />
-            </div>
-            <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-              <div>
-                <p className="text-sm font-semibold text-slate-800">AI: Paraphrase</p>
-                <p className="text-xs text-slate-500">Natürliche Status-Updates im Chat.</p>
-              </div>
-              <Checkbox
-                checked={featureFlags?.llm_paraphrase ?? false}
-                onCheckedChange={(checked) =>
-                  setValue("feature_flags", { ...(featureFlags || {}), llm_paraphrase: checked })
-                }
-                className="h-5 w-5 accent-slate-900"
-              />
-            </div>
-            <div className="grid gap-3 md:grid-cols-2">
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-800">Live Orders</p>
-                  <p className="text-xs text-slate-500">Kanban & Bestellübersicht.</p>
-                </div>
-                <Checkbox
-                  checked={featureFlags?.orders ?? true}
-                  onCheckedChange={(checked) => setValue("feature_flags", { ...(featureFlags || {}), orders: checked })}
-                  className="h-5 w-5 accent-slate-900"
-                />
-              </div>
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-800">Orders: Status ändern</p>
-                  <p className="text-xs text-slate-500">Drag & Quick-Advance aktivieren.</p>
-                </div>
-                <Checkbox
-                  checked={featureFlags?.orders_move_status ?? true}
-                  onCheckedChange={(checked) =>
-                    setValue("feature_flags", { ...(featureFlags || {}), orders_move_status: checked })
-                  }
-                  className="h-5 w-5 accent-slate-900"
-                />
-              </div>
-            <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-              <div>
-                <p className="text-sm font-semibold text-slate-800">Fahrer</p>
-                <p className="text-xs text-slate-500">Fahrer-Login & Dispatch.</p>
-              </div>
-              <Checkbox
-                checked={featureFlags?.drivers ?? true}
-                onCheckedChange={(checked) =>
-                  setValue("feature_flags", { ...(featureFlags || {}), drivers: checked })
-                }
-                className="h-5 w-5 accent-slate-900"
-              />
-            </div>
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-800">Lieferung</p>
-                  <p className="text-xs text-slate-500">Uber/Wolt Integration aktivieren.</p>
-                </div>
-                <Checkbox
-                  checked={featureFlags?.delivery ?? true}
-                  onCheckedChange={(checked) =>
-                    setValue("feature_flags", { ...(featureFlags || {}), delivery: checked })
-                  }
-                  className="h-5 w-5 accent-slate-900"
-                />
-              </div>
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-800">Speisekarte</p>
-                  <p className="text-xs text-slate-500">Menüverwaltung & Import.</p>
-                </div>
-                <Checkbox
-                  checked={featureFlags?.menu_manage ?? true}
-                  onCheckedChange={(checked) =>
-                    setValue("feature_flags", { ...(featureFlags || {}), menu_manage: checked })
-                  }
-                  className="h-5 w-5 accent-slate-900"
-                />
-              </div>
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-800">Menu: Import/Upload</p>
-                  <p className="text-xs text-slate-500">Bild/PDF Import freischalten.</p>
-                </div>
-                <Checkbox
-                  checked={featureFlags?.menu_upload_csv ?? true}
-                  onCheckedChange={(checked) =>
-                    setValue("feature_flags", { ...(featureFlags || {}), menu_upload_csv: checked })
-                  }
-                  className="h-5 w-5 accent-slate-900"
-                />
-              </div>
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-800">Einstellungen</p>
-                  <p className="text-xs text-slate-500">Admin-Konfiguration & Regeln.</p>
-                  <p className="text-xs text-amber-600">Hinweis: Aktiv lassen, sonst kein Zugriff.</p>
-                </div>
-                <Checkbox
-                  checked={featureFlags?.settings_access ?? true}
-                  onCheckedChange={(checked) =>
-                    setValue("feature_flags", { ...(featureFlags || {}), settings_access: checked })
-                  }
-                  className="h-5 w-5 accent-slate-900"
-                />
-              </div>
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-800">Templates</p>
-                  <p className="text-xs text-slate-500">WhatsApp Vorlagen verwalten.</p>
-                </div>
-                <Checkbox
-                  checked={featureFlags?.notifications_templates ?? true}
-                  onCheckedChange={(checked) =>
-                    setValue("feature_flags", { ...(featureFlags || {}), notifications_templates: checked })
-                  }
-                  className="h-5 w-5 accent-slate-900"
-                />
-              </div>
-            </div>
+              );
+            })}
           </CardContent>
         </Card>
         ) : null}

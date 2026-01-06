@@ -1,0 +1,545 @@
+{
+  "version": "7.3",
+  "data_api_version": "3.0",
+  "routing_model": {
+    "TRIAGE": [
+      "INTAKE",
+      "EMERGENCY"
+    ],
+    "EMERGENCY": [
+      "CONFIRM"
+    ],
+    "INTAKE": [
+      "PHOTO_WIDE"
+    ],
+    "PHOTO_WIDE": [
+      "PHOTO_CLOSE"
+    ],
+    "PHOTO_CLOSE": [
+      "PHOTO_LABEL"
+    ],
+    "PHOTO_LABEL": [
+      "AVAILABILITY"
+    ],
+    "AVAILABILITY": [
+      "CONFIRM"
+    ],
+    "CONFIRM": [
+      "DONE"
+    ],
+    "DONE": []
+  },
+  "screens": [
+    {
+      "id": "TRIAGE",
+      "title": "Anfrage",
+      "data": {
+        "tenant_id": {
+          "type": "string",
+          "__example__": "mueller-sanitaer"
+        },
+        "request_id": {
+          "type": "string",
+          "__example__": "req_ab12"
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextBody",
+            "text": "Bitte waehle, was zutrifft."
+          },
+          {
+            "type": "Form",
+            "name": "triage_form",
+            "children": [
+              {
+                "type": "RadioButtonsGroup",
+                "label": "Ist es ein Notfall?",
+                "name": "urgency",
+                "required": true,
+                "data-source": [
+                  {
+                    "id": "EMERGENCY",
+                    "title": "Notfall (z.B. Wasseraustritt, Heizungsausfall)"
+                  },
+                  {
+                    "id": "GENERAL",
+                    "title": "Allgemeine Anfrage"
+                  }
+                ]
+              },
+              {
+                "type": "Footer",
+                "label": "Weiter",
+                "on-click-action": {
+                  "name": "data_exchange",
+                  "payload": {
+                    "action": "triage_started",
+                    "tenant_id": "${data.tenant_id}",
+                    "urgency": "${form.urgency}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "EMERGENCY",
+      "title": "Notfall",
+      "data": {
+        "request_id": {
+          "type": "string",
+          "__example__": "req_ab12"
+        },
+        "tenant_id": {
+          "type": "string",
+          "__example__": "mueller-sanitaer"
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextBody",
+            "text": "Wir informieren sofort den Bereitschaftsdienst."
+          },
+          {
+            "type": "Form",
+            "name": "emergency_form",
+            "children": [
+              {
+                "type": "TextInput",
+                "label": "Adresse",
+                "name": "address",
+                "input-type": "text",
+                "required": true
+              },
+              {
+                "type": "TextInput",
+                "label": "Telefon",
+                "name": "customer_phone",
+                "input-type": "phone",
+                "required": true
+              },
+              {
+                "type": "TextArea",
+                "label": "Was ist passiert?",
+                "name": "description",
+                "required": true,
+                "max-length": 240
+              },
+              {
+                "type": "Footer",
+                "label": "Notfall melden",
+                "on-click-action": {
+                  "name": "data_exchange",
+                  "payload": {
+                    "action": "emergency_reported",
+                    "tenant_id": "${data.tenant_id}",
+                    "request_id": "${data.request_id}",
+                    "address": "${form.address}",
+                    "customer_phone": "${form.customer_phone}",
+                    "description": "${form.description}",
+                    "urgency": "EMERGENCY"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "INTAKE",
+      "title": "Details",
+      "data": {
+        "request_id": {
+          "type": "string",
+          "__example__": "req_ab12"
+        },
+        "tenant_id": {
+          "type": "string",
+          "__example__": "mueller-sanitaer"
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "intake_form",
+            "children": [
+              {
+                "type": "TextInput",
+                "label": "Name",
+                "name": "customer_name",
+                "input-type": "text",
+                "required": true
+              },
+              {
+                "type": "TextInput",
+                "label": "Telefon",
+                "name": "customer_phone",
+                "input-type": "phone",
+                "required": true
+              },
+              {
+                "type": "TextInput",
+                "label": "Adresse",
+                "name": "address",
+                "input-type": "text",
+                "required": true
+              },
+              {
+                "type": "Dropdown",
+                "label": "Kategorie",
+                "name": "category",
+                "required": true,
+                "data-source": [
+                  { "id": "Sanitaer", "title": "Sanitaer" },
+                  { "id": "Heizung", "title": "Heizung" },
+                  { "id": "Elektro", "title": "Elektro" },
+                  { "id": "Sonstiges", "title": "Sonstiges" }
+                ]
+              },
+              {
+                "type": "TextInput",
+                "label": "Geraet/Objekt",
+                "name": "object_type",
+                "input-type": "text",
+                "required": true
+              },
+              {
+                "type": "TextArea",
+                "label": "Kurzbeschreibung",
+                "name": "description",
+                "required": true,
+                "max-length": 240
+              },
+              {
+                "type": "Dropdown",
+                "label": "Dringlichkeit",
+                "name": "urgency",
+                "required": true,
+                "data-source": [
+                  { "id": "HIGH", "title": "Sofort" },
+                  { "id": "MEDIUM", "title": "In den naechsten Tagen" },
+                  { "id": "LOW", "title": "Kein Zeitdruck" }
+                ]
+              },
+              {
+                "type": "Footer",
+                "label": "Weiter",
+                "on-click-action": {
+                  "name": "data_exchange",
+                  "payload": {
+                    "action": "request_intake",
+                    "tenant_id": "${data.tenant_id}",
+                    "request_id": "${data.request_id}",
+                    "customer_name": "${form.customer_name}",
+                    "customer_phone": "${form.customer_phone}",
+                    "address": "${form.address}",
+                    "category": "${form.category}",
+                    "object_type": "${form.object_type}",
+                    "description": "${form.description}",
+                    "urgency": "${form.urgency}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "PHOTO_WIDE",
+      "title": "Foto 1",
+      "data": {
+        "request_id": {
+          "type": "string",
+          "__example__": "req_ab12"
+        },
+        "tenant_id": {
+          "type": "string",
+          "__example__": "mueller-sanitaer"
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextBody",
+            "text": "Bitte lade eine Uebersichtsfoto hoch."
+          },
+          {
+            "type": "Form",
+            "name": "photo_form",
+            "children": [
+              {
+                "type": "PhotoPicker",
+                "label": "Foto 1 (Uebersicht)",
+                "name": "photo_wide"
+              },
+              {
+                "type": "Footer",
+                "label": "Weiter",
+                "on-click-action": {
+                  "name": "data_exchange",
+                  "payload": {
+                    "action": "request_photos",
+                    "tenant_id": "${data.tenant_id}",
+                    "request_id": "${data.request_id}",
+                    "photo_wide": "${form.photo_wide}",
+                    "next_screen": "PHOTO_CLOSE"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "PHOTO_CLOSE",
+      "title": "Foto 2",
+      "data": {
+        "request_id": {
+          "type": "string",
+          "__example__": "req_ab12"
+        },
+        "tenant_id": {
+          "type": "string",
+          "__example__": "mueller-sanitaer"
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextBody",
+            "text": "Bitte lade eine Nahaufnahme hoch."
+          },
+          {
+            "type": "Form",
+            "name": "photo_form_close",
+            "children": [
+              {
+                "type": "PhotoPicker",
+                "label": "Foto 2 (Nahaufnahme)",
+                "name": "photo_close"
+              },
+              {
+                "type": "Footer",
+                "label": "Weiter",
+                "on-click-action": {
+                  "name": "data_exchange",
+                  "payload": {
+                    "action": "request_photos",
+                    "tenant_id": "${data.tenant_id}",
+                    "request_id": "${data.request_id}",
+                    "photo_close": "${form.photo_close}",
+                    "next_screen": "PHOTO_LABEL"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "PHOTO_LABEL",
+      "title": "Foto 3",
+      "data": {
+        "request_id": {
+          "type": "string",
+          "__example__": "req_ab12"
+        },
+        "tenant_id": {
+          "type": "string",
+          "__example__": "mueller-sanitaer"
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextBody",
+            "text": "Bitte lade ein Foto vom Typenschild hoch (das kleine Schild mit Marke/Modell/Seriennummer am Geraet). Optional, aber sehr hilfreich."
+          },
+          {
+            "type": "Form",
+            "name": "photo_form_label",
+            "children": [
+              {
+                "type": "PhotoPicker",
+                "label": "Foto 3 (Typenschild, optional)",
+                "name": "photo_label"
+              },
+              {
+                "type": "Footer",
+                "label": "Weiter",
+                "on-click-action": {
+                  "name": "data_exchange",
+                  "payload": {
+                    "action": "request_photos",
+                    "tenant_id": "${data.tenant_id}",
+                    "request_id": "${data.request_id}",
+                    "photo_label": "${form.photo_label}",
+                    "next_screen": "AVAILABILITY"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "AVAILABILITY",
+      "title": "Zeitfenster",
+      "data": {
+        "request_id": {
+          "type": "string",
+          "__example__": "req_ab12"
+        },
+        "tenant_id": {
+          "type": "string",
+          "__example__": "mueller-sanitaer"
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "availability_form",
+            "children": [
+              {
+                "type": "CheckboxGroup",
+                "label": "Bevorzugte Termine",
+                "name": "windows",
+                "required": true,
+                "data-source": [
+                  { "id": "Mon_AM", "title": "Mo Vormittag" },
+                  { "id": "Mon_PM", "title": "Mo Nachmittag" },
+                  { "id": "Tue_AM", "title": "Di Vormittag" },
+                  { "id": "Tue_PM", "title": "Di Nachmittag" },
+                  { "id": "Wed_AM", "title": "Mi Vormittag" },
+                  { "id": "Wed_PM", "title": "Mi Nachmittag" },
+                  { "id": "Thu_AM", "title": "Do Vormittag" },
+                  { "id": "Thu_PM", "title": "Do Nachmittag" },
+                  { "id": "Fri_AM", "title": "Fr Vormittag" },
+                  { "id": "Fri_PM", "title": "Fr Nachmittag" }
+                ]
+              },
+              {
+                "type": "Footer",
+                "label": "Weiter",
+                "on-click-action": {
+                  "name": "data_exchange",
+                  "payload": {
+                    "action": "request_availability",
+                    "tenant_id": "${data.tenant_id}",
+                    "request_id": "${data.request_id}",
+                    "preferred_windows": "${form.windows}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "CONFIRM",
+      "title": "Bestaetigung",
+      "data": {
+        "request_id": {
+          "type": "string",
+          "__example__": "req_ab12"
+        },
+        "tenant_id": {
+          "type": "string",
+          "__example__": "mueller-sanitaer"
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextBody",
+            "text": "Danke. Wir melden uns schnellstmoeglich."
+          },
+          {
+            "type": "Form",
+            "name": "confirm_form",
+            "children": [
+              {
+                "type": "Footer",
+                "label": "Fertig",
+                "on-click-action": {
+                  "name": "data_exchange",
+                  "payload": {
+                    "action": "request_confirm",
+                    "tenant_id": "${data.tenant_id}",
+                    "request_id": "${data.request_id}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "DONE",
+      "title": "Fertig",
+      "terminal": true,
+      "data": {
+        "request_id": {
+          "type": "string",
+          "__example__": "req_ab12"
+        },
+        "tenant_id": {
+          "type": "string",
+          "__example__": "mueller-sanitaer"
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "done_form",
+            "children": [
+              {
+                "type": "TextHeading",
+                "text": "Anfrage gesendet"
+              },
+              {
+                "type": "TextBody",
+                "text": "Wir melden uns im WhatsApp-Chat."
+              },
+              {
+                "type": "Footer",
+                "label": "Fertig",
+                "on-click-action": {
+                  "name": "complete",
+                  "payload": {
+                    "request_id": "${data.request_id}",
+                    "tenant_id": "${data.tenant_id}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

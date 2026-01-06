@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -20,6 +21,12 @@ type User = {
   tenantName?: string | null;
   role?: string;
   businessType?: string | null;
+  tenants?: {
+    tenantId: string;
+    tenantName: string;
+    role: string;
+    businessType?: string | null;
+  }[];
 };
 
 type AuthContextValue = {
@@ -33,6 +40,9 @@ type AuthContextValue = {
   confirmPhoneCode: (code: string) => Promise<void>;
   isAwaitingSmsCode: boolean;
   logout: () => Promise<void>;
+  switchTenant: (tenantId: string) => void;
+  isSwitchingTenant: boolean;
+  switchingTenantName?: string | null;
 };
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -42,6 +52,9 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const [isLoading, setIsLoading] = useState(true);
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
   const [confirmation, setConfirmation] = useState<ConfirmationResult | null>(null);
+  const [isSwitchingTenant, setIsSwitchingTenant] = useState(false);
+  const [switchingTenantName, setSwitchingTenantName] = useState<string | null>(null);
+  const queryClient = useQueryClient();
 
   useEffect(() => {
     const stored = localStorage.getItem("auth_user");
@@ -59,16 +72,44 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       return;
     }
     try {
-      // Try to resolve tenant mapping from backend
-      const resp = await api.get("/api/auth/me");
-      const data = resp.data;
+      const resp = await api.get("/api/auth/tenants");
+      const tenants = (resp.data?.tenants || []) as {
+        tenant_id: string;
+        tenant_name: string;
+        role: string;
+        business_type?: string | null;
+      }[];
+      if (!tenants.length) {
+        setNeedsOnboarding(true);
+        const fallback: User = { email: fbUser.email || "", uid: fbUser.uid };
+        setUser(fallback);
+        localStorage.setItem("auth_user", JSON.stringify(fallback));
+        return;
+      }
+      const stored = localStorage.getItem("auth_user");
+      let storedTenant: string | null = null;
+      if (stored) {
+        try {
+          storedTenant = JSON.parse(stored)?.tenantId || null;
+        } catch {
+          storedTenant = null;
+        }
+      }
+      const activeTenant =
+        tenants.find((tenant) => tenant.tenant_id === storedTenant) || tenants[0];
       const enriched: User = {
         email: fbUser.email || "",
         uid: fbUser.uid,
-        tenantId: data.tenant_id,
-        tenantName: data.tenant_name ?? null,
-        role: data.role,
-        businessType: data.business_type ?? null,
+        tenantId: activeTenant.tenant_id,
+        tenantName: activeTenant.tenant_name ?? null,
+        role: activeTenant.role,
+        businessType: activeTenant.business_type ?? null,
+        tenants: tenants.map((tenant) => ({
+          tenantId: tenant.tenant_id,
+          tenantName: tenant.tenant_name,
+          role: tenant.role,
+          businessType: tenant.business_type ?? null,
+        })),
       };
       setUser(enriched);
       setNeedsOnboarding(false);
@@ -152,6 +193,31 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     localStorage.removeItem("auth_user");
   };
 
+  const switchTenant = (tenantId: string) => {
+    setUser((current) => {
+      if (!current?.tenants?.length) return current;
+      const nextTenant = current.tenants.find((tenant) => tenant.tenantId === tenantId);
+      if (!nextTenant) return current;
+      setIsSwitchingTenant(true);
+      setSwitchingTenantName(nextTenant.tenantName || null);
+      const updated: User = {
+        ...current,
+        tenantId: nextTenant.tenantId,
+        tenantName: nextTenant.tenantName ?? null,
+        role: nextTenant.role,
+        businessType: nextTenant.businessType ?? null,
+      };
+      localStorage.setItem("auth_user", JSON.stringify(updated));
+      queryClient.cancelQueries();
+      queryClient.clear();
+      window.setTimeout(() => {
+        setIsSwitchingTenant(false);
+        setSwitchingTenantName(null);
+      }, 800);
+      return updated;
+    });
+  };
+
   return (
     <AuthContext.Provider
       value={{
@@ -165,6 +231,9 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         confirmPhoneCode,
         isAwaitingSmsCode: !!confirmation,
         logout,
+        switchTenant,
+        isSwitchingTenant,
+        switchingTenantName,
       }}
     >
       {children}

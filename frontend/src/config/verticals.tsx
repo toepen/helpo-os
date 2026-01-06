@@ -29,6 +29,9 @@ import { AppointmentsPage } from "@/features/appointments/appointments-page";
 import { DriversPage } from "@/features/drivers/drivers-page";
 import { InboxPage } from "@/features/inbox/inbox-page";
 import { VoiceAssistantPage } from "@/features/voice/voice-assistant-page";
+import { PrinterSetupPage } from "@/features/printing/printer-setup-page";
+import { FaqPage } from "@/features/faq/faq-page";
+import { RequestsPage } from "@/features/requests/requests-page";
 
 export type VerticalId = "gastro" | "fahrschule" | "handwerk";
 
@@ -90,6 +93,7 @@ export const verticalRegistry: Record<VerticalId, VerticalConfig> = {
       { label: "Fahrer", href: "/dashboard/drivers", icon: Truck, featureFlag: "drivers" },
       { label: "Reservierungen", href: "/dashboard/appointments", icon: CalendarDays, featureFlag: "appointments" },
       { label: "Speisekarte", href: "/dashboard/menu", icon: UtensilsCrossed, featureFlag: "menu_manage" },
+      { label: "Wissensbasis", href: "/dashboard/faq", icon: FileText, featureFlag: "knowledge_base" },
       { label: "Telefon-Assistent", href: "/dashboard/voice", icon: PhoneCall, featureFlag: "voice_assistant" },
       { label: "Bot Simulator", href: "/dashboard/bot", icon: Bot, featureFlag: "bot_simulator" },
       { label: "Berichte", href: "/dashboard/reports", icon: FileText, featureFlag: "reports" },
@@ -107,14 +111,11 @@ export const verticalRegistry: Record<VerticalId, VerticalConfig> = {
       {
         path: "menu",
         featureFlag: "menu_manage",
-        element: (
-          <div className="space-y-4">
-            <MenuImportWizard />
-            <MenuManager />
-          </div>
-        ),
+        element: <MenuManager />,
       },
+      { path: "faq", element: <FaqPage />, featureFlag: "knowledge_base" },
       { path: "settings", element: <SettingsPage />, featureFlag: "settings_access" },
+      { path: "printing", element: <PrinterSetupPage />, featureFlag: "settings_access" },
       { path: "broadcasts", element: <BroadcastsPage />, featureFlag: "broadcasts" },
       { path: "reviews", element: <ReviewsPage />, featureFlag: "reviews" },
       { path: "reports", element: <ReportsPage />, featureFlag: "reports" },
@@ -135,6 +136,7 @@ export const verticalRegistry: Record<VerticalId, VerticalConfig> = {
       { label: "Posteingang", href: "/dashboard/inbox", icon: MessageCircle, featureFlag: "inbox" },
       { label: "Fahrstunden", href: "/dashboard/appointments", icon: CalendarDays, featureFlag: "appointments" },
       { label: "Anfragen", href: "/dashboard/menu", icon: ClipboardList, featureFlag: "menu_manage" },
+      { label: "Wissensbasis", href: "/dashboard/faq", icon: FileText, featureFlag: "knowledge_base" },
       { label: "Telefon-Assistent", href: "/dashboard/voice", icon: PhoneCall, featureFlag: "voice_assistant" },
       { label: "Kampagnen", href: "/dashboard/broadcasts", icon: Megaphone, featureFlag: "broadcasts" },
       { label: "Berichte", href: "/dashboard/reports", icon: FileText, featureFlag: "reports" },
@@ -147,6 +149,7 @@ export const verticalRegistry: Record<VerticalId, VerticalConfig> = {
       { path: "inbox", element: <InboxPage />, featureFlag: "inbox" },
       { path: "appointments", element: <AppointmentsPage />, featureFlag: "appointments" },
       { path: "menu", element: <VerticalPlaceholderPage title="Anfragen" />, featureFlag: "menu_manage" },
+      { path: "faq", element: <FaqPage />, featureFlag: "knowledge_base" },
       { path: "voice", element: <VoiceAssistantPage />, featureFlag: "voice_assistant" },
       { path: "broadcasts", element: <BroadcastsPage />, featureFlag: "broadcasts" },
       { path: "reports", element: <ReportsPage />, featureFlag: "reports" },
@@ -165,8 +168,10 @@ export const verticalRegistry: Record<VerticalId, VerticalConfig> = {
       { label: "Aufträge", href: "/dashboard/orders", icon: Briefcase, featureFlag: "orders" },
       { label: "Posteingang", href: "/dashboard/inbox", icon: MessageCircle, featureFlag: "inbox" },
       { label: "Termine", href: "/dashboard/appointments", icon: CalendarDays, featureFlag: "appointments" },
-      { label: "Anfragen", href: "/dashboard/menu", icon: ClipboardList, featureFlag: "menu_manage" },
+      { label: "Anfragen", href: "/dashboard/requests", icon: ClipboardList, featureFlag: "requests" },
+      { label: "Wissensbasis", href: "/dashboard/faq", icon: FileText, featureFlag: "knowledge_base" },
       { label: "Telefon-Assistent", href: "/dashboard/voice", icon: PhoneCall, featureFlag: "voice_assistant" },
+      { label: "Bot Simulator", href: "/dashboard/bot", icon: Bot, featureFlag: "bot_simulator" },
       { label: "Berichte", href: "/dashboard/reports", icon: FileText, featureFlag: "reports" },
       { label: "Templates", href: "/dashboard/templates", icon: FileText, featureFlag: "notifications_templates" },
       { label: "Einstellungen", href: "/dashboard/settings", icon: Settings, featureFlag: "settings_access" },
@@ -176,8 +181,10 @@ export const verticalRegistry: Record<VerticalId, VerticalConfig> = {
       { path: "orders", element: <VerticalPlaceholderPage title="Aufträge" />, featureFlag: "orders" },
       { path: "inbox", element: <InboxPage />, featureFlag: "inbox" },
       { path: "appointments", element: <AppointmentsPage />, featureFlag: "appointments" },
-      { path: "menu", element: <VerticalPlaceholderPage title="Anfragen" />, featureFlag: "menu_manage" },
+      { path: "requests", element: <RequestsPage />, featureFlag: "requests" },
+      { path: "faq", element: <FaqPage />, featureFlag: "knowledge_base" },
       { path: "voice", element: <VoiceAssistantPage />, featureFlag: "voice_assistant" },
+      { path: "bot", element: <BotSimulatorPage />, featureFlag: "bot_simulator" },
       { path: "reports", element: <ReportsPage />, featureFlag: "reports" },
       { path: "settings", element: <SettingsPage />, featureFlag: "settings_access" },
       { path: "templates", element: <TemplatesPage />, featureFlag: "notifications_templates" },

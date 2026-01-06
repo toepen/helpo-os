@@ -15,9 +15,22 @@
     <header class="header">
       <div class="container">
         <div class="brand">
-          <span class="dot"></span>
+          <svg viewBox="0 0 24 24" class="dot" aria-hidden="true">
+            <circle cx="6" cy="6" r="2"></circle>
+            <circle cx="12" cy="6" r="2"></circle>
+            <circle cx="18" cy="6" r="2"></circle>
+            <circle cx="6" cy="12" r="2"></circle>
+            <circle cx="12" cy="12" r="2"></circle>
+            <circle cx="18" cy="12" r="2"></circle>
+            <circle cx="6" cy="18" r="2"></circle>
+            <circle cx="12" cy="18" r="2"></circle>
+          </svg>
           Helpo
         </div>
+        <nav class="header-nav">
+          <a href="../impressum/">Impressum</a>
+          <a href="../datenschutz/">Datenschutz</a>
+        </nav>
       </div>
     </header>
 
@@ -25,12 +38,14 @@
       <section class="hero container">
         <div class="fade-in">
           <span class="badge"><i class="ph ph-toolbox"></i>&nbsp; Anfragen strukturieren</span>
-          <h1>Mehr Aufträge ohne Kommunikations-Chaos.</h1>
-          <p>Anfragen, Fotos und Termine sauber gebündelt – damit nichts verloren geht.</p>
+          <h1>Mehr Aufträge – ohne WhatsApp-Chaos.</h1>
+          <p>Anfragen, Fotos und Termine sauber gebündelt. Kein Nachfragen, kein Lead-Verlust.</p>
           <div class="hero-actions">
-            <a class="button primary" href="#form">Demo ansehen</a>
-            <a class="button secondary" href="#flow">So funktioniert’s</a>
+            <a class="button primary" href="#form">Demo buchen (20 Min)</a>
+            <a class="button secondary" href="#offer">Preis & Setup</a>
           </div>
+          <p style="font-size:0.95rem; margin-top:-28px;">Kostenlos · Unverbindlich</p>
+          <p style="font-size:0.95rem; margin-top:-12px;"><a href="#flow">Ablauf ansehen ↓</a></p>
           <div class="trust-row">
             <div class="trust-chip"><i class="ph-fill ph-check-circle" style="color:var(--accent)"></i> Setup in 48h</div>
             <div class="trust-chip"><i class="ph-fill ph-whatsapp-logo" style="color:#25D366"></i> WhatsApp-first</div>
@@ -63,9 +78,33 @@
         </div>
       </section>
 
+      <section class="section container" style="padding-top: 24px;">
+        <div class="feature-grid" style="grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); margin-top:0;">
+          <div class="feature-card fade-in" style="padding:18px; text-align:center;">
+            Sanitär · Elektro · Maler
+          </div>
+          <div class="feature-card fade-in" style="padding:18px; text-align:center; transition-delay: 100ms;">
+            Gartenbau · Gebäudeservice
+          </div>
+          <div class="feature-card fade-in" style="padding:18px; text-align:center; transition-delay: 200ms;">
+            Mehr Aufträge, weniger Orga
+          </div>
+        </div>
+
+        <div class="section-lede fade-in" style="margin-top: 32px;">
+          <div class="eyebrow">Kanäle</div>
+          <div class="logo-strip">
+            <div class="logo-item"><i class="ph ph-whatsapp-logo"></i> WhatsApp</div>
+            <div class="logo-item"><i class="ph ph-browser"></i> Webformular</div>
+            <div class="logo-item"><i class="ph ph-phone"></i> Telefon</div>
+            <div class="logo-item"><i class="ph ph-image"></i> Foto‑Upload</div>
+          </div>
+        </div>
+      </section>
+
       <section class="section container">
         <div class="section-lede fade-in">
-          <div class="eyebrow">Warum Helpo</div>
+          <div class="eyebrow">Was sich ändert</div>
           <h2>Mehr Aufträge mit klarer Struktur</h2>
           <p>Zu viele Kanäle, zu wenig Struktur – und am Ende fehlen Aufträge.</p>
         </div>
@@ -73,17 +112,17 @@
         <div class="feature-grid">
           <div class="feature-card fade-in">
             <span class="card-icon"><i class="ph ph-funnel"></i></span>
-            <h3>Einheitlicher Anfrage-Flow</h3>
-            <p>Strukturiert, schnell, ohne Nachfragen.</p>
+            <h3>Strukturierte Anfrage</h3>
+            <p>Formular + Foto-Upload statt Chat-Pingpong.</p>
           </div>
           <div class="feature-card fade-in" style="transition-delay: 100ms;">
             <span class="card-icon"><i class="ph ph-image"></i></span>
-            <h3>Alle Details an einem Ort</h3>
+            <h3>Alles an einem Ort</h3>
             <p>Bilder, Infos und Statusupdates bleiben zusammen.</p>
           </div>
           <div class="feature-card fade-in" style="transition-delay: 200ms;">
             <span class="card-icon"><i class="ph ph-timer"></i></span>
-            <h3>Schneller zu Angebot & Termin</h3>
+            <h3>Schneller zum Angebot</h3>
             <p>Mehr Zeit fürs Handwerk, weniger fürs Organisieren.</p>
           </div>
         </div>
@@ -101,21 +140,21 @@
                 <div class="step">
                   <span class="step-number">1</span>
                   <div>
-                    <strong>Anfrage senden</strong>
-                    <p>Kunden senden Details und Fotos strukturiert.</p>
+                    <strong>Anfrage + Fotos</strong>
+                    <p>Kunden senden Details und Bilder strukturiert.</p>
                   </div>
                 </div>
                 <div class="step">
                   <span class="step-number">2</span>
                   <div>
-                    <strong>Angebot erstellen</strong>
+                    <strong>Angebot senden</strong>
                     <p>Alle Infos liegen sauber vor.</p>
                   </div>
                 </div>
                 <div class="step">
                   <span class="step-number">3</span>
                   <div>
-                    <strong>Termin fixieren</strong>
+                    <strong>Termin bestätigt</strong>
                     <p>Bestätigung direkt per WhatsApp.</p>
                   </div>
                 </div>
@@ -142,27 +181,48 @@
         </div>
       </section>
 
-      <section class="section container">
-        <div class="section-lede fade-in">
-          <div class="eyebrow">Features</div>
-          <h2>Was Helpo liefert</h2>
-          <p>Ein Fokus: weniger Orga, mehr Aufträge.</p>
+      <section class="section container fade-in">
+        <div class="feature-card" style="padding:28px;">
+          <div class="eyebrow">Praxis-Effekt</div>
+          <h3>Weniger Rückfragen, schnellere Angebote</h3>
+          <p style="margin-bottom:0;">Klare Anfragen sparen Zeit und erhöhen die Abschlussquote.</p>
         </div>
-        <div class="feature-grid">
-          <div class="feature-card fade-in">
-            <span class="card-icon"><i class="ph ph-clipboard-text"></i></span>
-            <h3>Anfrageformular</h3>
-            <p>Saubere Daten statt unstrukturierter Chats.</p>
+      </section>
+
+      <section id="offer" class="section container">
+        <div class="section-lede fade-in">
+          <div class="eyebrow">Preis & Setup</div>
+          <h2>Handwerk‑Pakete, klar kalkulierbar</h2>
+          <p>Ab 119€/Monat. Einmaliges Setup ab 249€.</p>
+          <div class="price-banner">
+            <span>Early Adopter: <strong>2 Monate 25% Rabatt</strong> · nur 12 Plätze in diesem Quartal</span>
+            <a class="price-cta" href="#form">Platz sichern</a>
           </div>
-          <div class="feature-card fade-in" style="transition-delay: 100ms;">
-            <span class="card-icon"><i class="ph ph-broadcast"></i></span>
-            <h3>Statusupdates</h3>
-            <p>Kunden erhalten automatische Updates.</p>
+        </div>
+        <div class="pricing-grid">
+          <div class="price-card fade-in">
+            <h3>Starter</h3>
+            <div class="price">119€ <small>/ Monat</small></div>
+            <div class="price-note">Für Solo‑ & kleine Teams</div>
+            <div class="price-list">
+              <div>Anfrageformular + Fotos</div>
+              <div>Statusupdates</div>
+              <div>Projektübersicht</div>
+            </div>
+            <div class="price-note">Setup ab 249€ · Early Adopter gilt</div>
+            <a class="button primary" href="#form">Demo buchen</a>
           </div>
-          <div class="feature-card fade-in" style="transition-delay: 200ms;">
-            <span class="card-icon"><i class="ph ph-chart-bar"></i></span>
-            <h3>Übersichtliches Dashboard</h3>
-            <p>Alle Projekte und Termine im Blick.</p>
+          <div class="price-card highlight fade-in" style="transition-delay: 100ms;">
+            <h3>Pro</h3>
+            <div class="price">199€ <small>/ Monat</small></div>
+            <div class="price-note">Für wachsende Betriebe</div>
+            <div class="price-list">
+              <div>Mehr Teams & Kanäle</div>
+              <div>Broadcasts & Reviews</div>
+              <div>Reports & Übersicht</div>
+            </div>
+            <div class="price-note">Add‑ons: Voice Assistant</div>
+            <a class="button primary" href="#form">Demo buchen</a>
           </div>
         </div>
       </section>
@@ -172,10 +232,10 @@
           <div>
             <div class="eyebrow" style="color: #93c5fd;">Demo</div>
             <h2>Bereit für mehr Aufträge?</h2>
-            <p>Wir zeigen Ihnen den Flow in einer kurzen Live-Demo.</p>
+            <p>Kostenlose 20-Min-Demo. Setup in 48h.</p>
           </div>
           <div>
-            <a class="button secondary" href="#form">Jetzt Demo buchen</a>
+            <a class="button secondary" href="#form">Demo buchen</a>
           </div>
         </div>
       </section>
@@ -183,8 +243,8 @@
       <section id="form" class="section container">
         <div class="form-wrap fade-in">
           <div style="text-align: center; margin-bottom: 32px;">
-            <h2>Demo ansehen</h2>
-            <p>Hinterlassen Sie Ihre Kontaktdaten und wir melden uns zeitnah.</p>
+            <h2>Demo buchen</h2>
+            <p>Kostenlos · 20 Minuten · Unverbindlich</p>
           </div>
 
           <form data-endpoint="https://lead.gethelpo.ai/lead">
@@ -201,7 +261,11 @@
               <input name="city" placeholder="Stadt / Region" />
             </div>
             <textarea name="message" placeholder="Kurzbeschreibung oder Wunsch" rows="4"></textarea>
-            <button class="button primary" type="submit">Demo ansehen</button>
+            <label class="consent">
+              <input type="checkbox" name="privacy" required />
+              <span>Ich stimme der <a href="../datenschutz/">Datenschutzerklärung</a> zu.</span>
+            </label>
+            <button class="button primary" type="submit">Demo buchen</button>
             <span class="status" aria-live="polite"></span>
             <div class="form-note">Wir antworten in der Regel innerhalb von 24 Stunden.</div>
           </form>
@@ -210,7 +274,9 @@
     </main>
 
     <footer class="footer">
-      <div class="container">Kontakt: info@hybits.io · Helpo für Handwerk</div>
+      <div class="container">
+        <a href="../impressum/">Impressum</a> · <a href="../datenschutz/">Datenschutz</a> · Kontakt: info@hybits.io
+      </div>
     </footer>
 
     <script src="../../shared/lead.js"></script>

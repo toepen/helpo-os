@@ -9,6 +9,7 @@ const TAGS = ["Vegetarisch", "Vegan", "Halal", "Scharf", "Alkoholfrei"];
 type Props = {
   item: {
     allergens: string[];
+    allergens_text?: string;
     dietary_tags: string[];
     chef_notes: string;
     is_alcohol?: boolean;
@@ -47,6 +48,18 @@ export const ItemDetailsDialog = ({ item, onChange }: Props) => {
               {allergen}
             </label>
           ))}
+        </div>
+        <div className="mt-3">
+          <p className="text-xs text-slate-500 mb-2">Freitext für zusätzliche Allergene oder Hinweise.</p>
+          <Textarea
+            placeholder="z.B. Kann Spuren von Sesam enthalten."
+            value={local.allergens_text || ""}
+            onChange={(e) => {
+              const updated = { ...local, allergens_text: e.target.value };
+              setLocal(updated);
+              onChange(updated);
+            }}
+          />
         </div>
       </div>
 

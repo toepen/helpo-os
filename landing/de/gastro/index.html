@@ -22,22 +22,37 @@
     <header class="header">
       <div class="container">
         <div class="brand">
-          <span class="dot"></span>
+          <svg viewBox="0 0 24 24" class="dot" aria-hidden="true">
+            <circle cx="6" cy="6" r="2"></circle>
+            <circle cx="12" cy="6" r="2"></circle>
+            <circle cx="18" cy="6" r="2"></circle>
+            <circle cx="6" cy="12" r="2"></circle>
+            <circle cx="12" cy="12" r="2"></circle>
+            <circle cx="18" cy="12" r="2"></circle>
+            <circle cx="6" cy="18" r="2"></circle>
+            <circle cx="12" cy="18" r="2"></circle>
+          </svg>
           Helpo
         </div>
+        <nav class="header-nav">
+          <a href="../impressum/">Impressum</a>
+          <a href="../datenschutz/">Datenschutz</a>
+        </nav>
       </div>
     </header>
 
     <main>
       <section class="hero container">
         <div class="fade-in">
-          <span class="badge"><i class="ph ph-trend-up"></i>&nbsp; Direktumsatz steigern</span>
-          <h1>Direktumsatz statt Plattform-Abzüge.</h1>
-          <p>Ein klarer Bestellfluss für Stammkunden – ohne Plattformgebühren und ohne Tool-Chaos.</p>
+          <span class="badge"><i class="ph ph-trend-up"></i>&nbsp; Direktumsatz statt Abgabe</span>
+          <h1>Direktumsatz ohne 30% Plattform-Abzüge.</h1>
+          <p>Eigener Bestellkanal über WhatsApp. Mehr Stammkunden, weniger Gebühren – in 48h startklar.</p>
           <div class="hero-actions">
-            <a class="button primary" href="#form">Demo ansehen</a>
-            <a class="button secondary" href="#flow">So funktioniert’s</a>
+            <a class="button primary" href="#form">Demo buchen (20 Min)</a>
+            <a class="button secondary" href="#offer">Preis & Setup</a>
           </div>
+          <p style="font-size:0.95rem; margin-top:-28px;">Kostenlos · Unverbindlich</p>
+          <p style="font-size:0.95rem; margin-top:-12px;"><a href="#flow">Ablauf ansehen ↓</a></p>
           <div class="trust-row">
             <div class="trust-chip"><i class="ph-fill ph-check-circle" style="color:var(--accent)"></i> Setup in 48h</div>
             <div class="trust-chip"><i class="ph-fill ph-whatsapp-logo" style="color:#25D366"></i> WhatsApp-first</div>
@@ -57,7 +72,7 @@
             </div>
             <div class="hero-metric">
               <i class="ph ph-chart-line-up" style="font-size:24px; color:var(--accent); margin:0 auto"></i>
-              <span>+30% Marge</span>
+              <span>Mehr Marge</span>
             </div>
           </div>
 
@@ -70,11 +85,37 @@
         </div>
       </section>
 
+      <section class="section container" style="padding-top: 24px;">
+        <div class="feature-grid" style="grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); margin-top:0;">
+          <div class="feature-card fade-in" style="padding:18px; text-align:center;">
+            Restaurants · Imbisse · Cafés
+          </div>
+          <div class="feature-card fade-in" style="padding:18px; text-align:center; transition-delay: 100ms;">
+            Bäckerei · Bistro · Foodtruck
+          </div>
+          <div class="feature-card fade-in" style="padding:18px; text-align:center; transition-delay: 200ms;">
+            Direktbestellungen statt Plattformdruck
+          </div>
+        </div>
+
+        <div class="section-lede fade-in" style="margin-top: 32px;">
+          <div class="eyebrow">Kompatibel mit</div>
+          <div class="logo-strip">
+            <div class="logo-item"><i class="ph ph-whatsapp-logo"></i> WhatsApp</div>
+            <div class="logo-item"><i class="ph ph-credit-card"></i> Stripe</div>
+            <div class="logo-item"><i class="ph ph-credit-card"></i> PayPal</div>
+            <div class="logo-item"><i class="ph ph-truck"></i> Uber Direct</div>
+            <div class="logo-item"><i class="ph ph-truck"></i> Wolt Drive</div>
+            <div class="logo-item"><i class="ph ph-map-pin"></i> Google Maps</div>
+          </div>
+        </div>
+      </section>
+
       <section class="section container">
         <div class="section-lede fade-in">
-          <div class="eyebrow">Warum Helpo</div>
-          <h2>Mehr Umsatz mit dem Kanal, der Ihnen gehört</h2>
-          <p>Plattformen bringen Reichweite, aber nehmen Ihnen die Kundenbeziehung weg.</p>
+          <div class="eyebrow">Was sich ändert</div>
+          <h2>Mehr Direktumsatz mit dem Kanal, der Ihnen gehört</h2>
+          <p>Ein System für Bestellung, WhatsApp und Betrieb – ohne Tool-Chaos.</p>
         </div>
 
         <div class="feature-grid">
@@ -82,24 +123,50 @@
             <span class="card-icon">
               <i class="ph ph-coins"></i>
             </span>
-            <h3>Gebühren senken</h3>
-            <p>Schluss mit 30% Provision. Direktbestellungen landen ohne Abzüge in Ihrer Kasse.</p>
+            <h3>Eigener Bestelllink</h3>
+            <p>Menü, Warenkorb, Checkout – perfekt für WhatsApp und QR.</p>
           </div>
 
           <div class="feature-card fade-in" style="transition-delay: 100ms;">
             <span class="card-icon">
-              <i class="ph ph-users-three"></i>
+              <i class="ph ph-chat-centered-text"></i>
             </span>
-            <h3>Stammkunden behalten</h3>
-            <p>Machen Sie Gelegenheitsgäste zu Fans. Wiederbestellung in einem Klick per WhatsApp.</p>
+            <h3>WhatsApp Assistent</h3>
+            <p>Bestellung, Status, Rückfragen – automatisch oder ans Team.</p>
           </div>
 
           <div class="feature-card fade-in" style="transition-delay: 200ms;">
             <span class="card-icon">
-              <i class="ph ph-megaphone"></i>
+              <i class="ph ph-layout"></i>
             </span>
-            <h3>Aktionen senden</h3>
-            <p>Mittagstisch oder Happy Hour? Senden Sie Broadcasts direkt auf das Handy Ihrer Gäste.</p>
+            <h3>Bestell-Übersicht</h3>
+            <p>Alle Bestellungen, Status und Rechnungen auf einen Blick.</p>
+          </div>
+        </div>
+
+        <div class="feature-grid" style="margin-top: 24px;">
+          <div class="feature-card fade-in">
+            <span class="card-icon">
+              <i class="ph ph-truck"></i>
+            </span>
+            <h3>Lieferung & Tracking</h3>
+            <p>Fahrer zuweisen, Live‑Tracking, Uber/Wolt optional.</p>
+          </div>
+
+          <div class="feature-card fade-in" style="transition-delay: 100ms;">
+            <span class="card-icon">
+              <i class="ph ph-credit-card"></i>
+            </span>
+            <h3>Zahlungen</h3>
+            <p>Bar, Karte, PayPal – inkl. Status und Quittung.</p>
+          </div>
+
+          <div class="feature-card fade-in" style="transition-delay: 200ms;">
+            <span class="card-icon">
+              <i class="ph ph-microphone"></i>
+            </span>
+            <h3>Feedback & Aktionen</h3>
+            <p>Bewertungen, Reports und WhatsApp‑Aktionen.</p>
           </div>
         </div>
       </section>
@@ -117,21 +184,21 @@
                   <span class="step-number">1</span>
                   <div>
                     <strong>Bestelllink öffnen</strong>
-                    <p>Der Gast scannt einen QR-Code oder klickt auf WhatsApp. Keine App-Installation nötig.</p>
+                    <p>Gast scannt QR-Code oder klickt WhatsApp. Keine App nötig.</p>
                   </div>
                 </div>
                 <div class="step">
                   <span class="step-number">2</span>
                   <div>
-                    <strong>Bezahlen & bestätigen</strong>
-                    <p>Zahlung (Apple Pay, PayPal, Karte) läuft automatisch. Das Team erhält den Bon.</p>
+                    <strong>Zahlung + Bon automatisch</strong>
+                    <p>Karte, PayPal oder Bar – der Bon landet sofort beim Team.</p>
                   </div>
                 </div>
                 <div class="step">
                   <span class="step-number">3</span>
                   <div>
-                    <strong>Status & Reorder</strong>
-                    <p>Der Gast erhält Updates per WhatsApp. Später kann er mit "Reorder" sofort wieder bestellen.</p>
+                    <strong>Status + Re-Order Link</strong>
+                    <p>Updates per WhatsApp. Später mit einem Klick erneut bestellen.</p>
                   </div>
                 </div>
               </div>
@@ -166,27 +233,48 @@
         </div>
       </section>
 
-      <section class="section container">
-        <div class="section-lede fade-in">
-          <div class="eyebrow">Features</div>
-          <h2>Was Helpo liefert</h2>
-          <p>Ein Fokus: mehr Direktumsatz ohne Systemwechsel.</p>
+      <section class="section container fade-in">
+        <div class="feature-card" style="padding:28px;">
+          <div class="eyebrow">Praxis-Effekt</div>
+          <h3>Mehr Direktbestellungen, weniger Plattformdruck</h3>
+          <p style="margin-bottom:0;">Klare Abläufe für Team und Gäste – ohne zusätzliche Tools.</p>
         </div>
-        <div class="feature-grid">
-          <div class="feature-card fade-in">
-            <span class="card-icon"><i class="ph ph-qr-code"></i></span>
-            <h3>Eigener Bestelllink</h3>
-            <p>Direktbestellung für WhatsApp, Instagram Bio und Tisch-Aufsteller.</p>
+      </section>
+
+      <section id="offer" class="section container">
+        <div class="section-lede fade-in">
+          <div class="eyebrow">Preis & Setup</div>
+          <h2>Gastro‑Pakete, klar kalkulierbar</h2>
+          <p>Ab 149€/Monat. Einmaliges Setup ab 249€.</p>
+          <div class="price-banner">
+            <span>Early Adopter: <strong>2 Monate 25% Rabatt</strong> · nur 12 Plätze in diesem Quartal</span>
+            <a class="price-cta" href="#form">Platz sichern</a>
           </div>
-          <div class="feature-card fade-in" style="transition-delay: 100ms;">
-            <span class="card-icon"><i class="ph ph-paper-plane-tilt"></i></span>
-            <h3>Broadcasts</h3>
-            <p>Marketing, das ankommt. 98% Öffnungsrate bei WhatsApp Nachrichten.</p>
+        </div>
+        <div class="pricing-grid">
+          <div class="price-card fade-in">
+            <h3>Starter</h3>
+            <div class="price">149€ <small>/ Monat</small></div>
+            <div class="price-note">Ideal für Imbiss, Bistro, Café</div>
+            <div class="price-list">
+              <div>Bestelllink + Checkout</div>
+              <div>WhatsApp Assistent</div>
+              <div>Bestellübersicht</div>
+            </div>
+            <div class="price-note">Setup ab 249€ · Early Adopter gilt</div>
+            <a class="button primary" href="#form">Demo buchen</a>
           </div>
-          <div class="feature-card fade-in" style="transition-delay: 200ms;">
-            <span class="card-icon"><i class="ph ph-chart-bar"></i></span>
-            <h3>Dashboard</h3>
-            <p>Alle Bestellungen, Kundendaten und Umsätze an einem zentralen Ort.</p>
+          <div class="price-card highlight fade-in" style="transition-delay: 100ms;">
+            <h3>Pro</h3>
+            <div class="price">249€ <small>/ Monat</small></div>
+            <div class="price-note">Für Liefer‑ & Wachstumsteams</div>
+            <div class="price-list">
+              <div>Fahrerzuweisung & Live‑Tracking</div>
+              <div>Broadcasts & Bewertungen</div>
+              <div>Umsatzberichte & Rechnungen</div>
+            </div>
+            <div class="price-note">Add‑ons: Telefon‑Assistent, Liefer‑Integration</div>
+            <a class="button primary" href="#form">Demo buchen</a>
           </div>
         </div>
       </section>
@@ -196,10 +284,10 @@
           <div>
             <div class="eyebrow" style="color: #93c5fd;">Demo</div>
             <h2>Bereit für mehr Direktumsatz?</h2>
-            <p>Wir zeigen Ihnen den Flow in einer kurzen Live-Demo.</p>
+            <p>Kostenlose 20-Min-Demo. Setup in 48h.</p>
           </div>
           <div>
-            <a class="button secondary" href="#form">Jetzt Demo buchen</a>
+            <a class="button secondary" href="#form">Demo buchen</a>
           </div>
         </div>
       </section>
@@ -207,8 +295,8 @@
       <section id="form" class="section container">
         <div class="form-wrap fade-in">
           <div style="text-align: center; margin-bottom: 32px;">
-            <h2>Demo ansehen</h2>
-            <p>Hinterlassen Sie Ihre Kontaktdaten und wir zeigen Ihnen den Flow.</p>
+            <h2>Demo buchen</h2>
+            <p>Kostenlos · 20 Minuten · Unverbindlich</p>
           </div>
 
           <form data-endpoint="https://lead.gethelpo.ai/lead">
@@ -225,8 +313,12 @@
             </div>
             <input name="city" placeholder="Stadt / Region" style="margin-bottom: 16px;" />
             <textarea name="message" placeholder="Kurzbeschreibung oder Wunsch (optional)" rows="4"></textarea>
+            <label class="consent">
+              <input type="checkbox" name="privacy" required />
+              <span>Ich stimme der <a href="../datenschutz/">Datenschutzerklärung</a> zu.</span>
+            </label>
 
-            <button class="button primary" type="submit" style="width: 100%;">Demo ansehen</button>
+            <button class="button primary" type="submit" style="width: 100%;">Demo buchen</button>
             <span class="status" aria-live="polite"></span>
             <div class="form-note">Wir antworten in der Regel innerhalb von 24 Stunden.</div>
           </form>
@@ -236,7 +328,7 @@
 
     <footer class="footer">
       <div class="container">
-        &copy; 2024 Helpo. Kontakt: info@hybits.io
+        &copy; 2024 Helpo · <a href="../impressum/">Impressum</a> · <a href="../datenschutz/">Datenschutz</a> · Kontakt: info@hybits.io
       </div>
     </footer>
 

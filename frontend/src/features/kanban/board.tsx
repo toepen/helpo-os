@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { DragDropContext, Droppable, DropResult } from "@hello-pangea/dnd";
 
 import { OrderCard } from "@/components/order-card";
@@ -6,6 +6,8 @@ import { api } from "@/lib/api";
 import { OrderCardData } from "@/features/orders/types";
 import { format } from "date-fns";
 import { useTenantSettings } from "@/hooks/use-tenant-settings";
+import { normalizePrintingConfig, printReceipt } from "@/lib/printing";
+import { Switch } from "@/components/ui/switch";
 
 // Column Definitions
 const COLUMNS = {
@@ -164,6 +166,70 @@ export const KanbanBoard = () => {
   const [drivers, setDrivers] = useState<Driver[]>([]);
   const canMoveStatus = settings?.feature_flags?.orders_move_status ?? true;
   const driversEnabled = settings?.feature_flags?.drivers ?? true;
+  const printingConfig = useMemo(() => {
+    const base = normalizePrintingConfig(settings?.feature_flags);
+    return {
+      ...base,
+      imprintText: settings?.address_imprint || "",
+      vatRate: settings?.vat_rate_percent ?? 19,
+    };
+  }, [settings]);
+  const [printOnAccept, setPrintOnAccept] = useState(() => {
+    const stored = localStorage.getItem("helpo_print_on_accept");
+    if (stored !== null) return stored === "true";
+    return printingConfig.printOnAccept;
+  });
+
+  const markPrinted = (orderId: string) => {
+    const key = "helpo_printed_orders";
+    const current = JSON.parse(localStorage.getItem(key) || "{}") as Record<string, string>;
+    current[orderId] = new Date().toISOString();
+    localStorage.setItem(key, JSON.stringify(current));
+  };
+
+  const getPrintedAt = (orderId: string) => {
+    const key = "helpo_printed_orders";
+    const current = JSON.parse(localStorage.getItem(key) || "{}") as Record<string, string>;
+    return current[orderId] || null;
+  };
+
+  const hasPrinted = (orderId: string) => !!getPrintedAt(orderId);
+
+  const formatPrintedAt = (orderId: string) => {
+    const ts = getPrintedAt(orderId);
+    if (!ts) return "";
+    const date = new Date(ts);
+    if (Number.isNaN(date.getTime())) return "";
+    const hours = String(date.getHours()).padStart(2, "0");
+    const minutes = String(date.getMinutes()).padStart(2, "0");
+    return `${hours}:${minutes}`;
+  };
+
+  const printOrder = (order: Order) => {
+    if (!printingConfig.enabled) return;
+    printReceipt(
+      {
+        id: order.id,
+        order_code: order.order_code,
+        created_at: order.createdAt,
+        payment_method: order.payment_method,
+        payment_status: order.payment_status,
+        total_cents: order.total,
+        customer_name: order.customerName,
+        customer_phone: order.phone,
+        address: order.address,
+        items: order.items,
+      },
+      printingConfig,
+    );
+  };
+
+  const confirmReprintIfNeeded = (order: Order) => {
+    if (!hasPrinted(order.id)) return true;
+    return window.confirm("Bon wurde bereits gedruckt. Nochmal drucken?");
+  };
+
+  const isAndroid = typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent || "");
 
   useEffect(() => {
     const fetchOrders = async () => {
@@ -181,6 +247,7 @@ export const KanbanBoard = () => {
         data.forEach((o: any) => {
           const order: Order = {
             id: o.id,
+            order_code: o.order_code,
             customerHash: o.customer_name || o.id,
             customerName: o.customer_name || undefined,
             phone: o.customer_phone_id,
@@ -188,7 +255,12 @@ export const KanbanBoard = () => {
               o.order_type === "DELIVERY"
                 ? o.delivery_address_json?.formatted || o.delivery_address_json?.street
                 : undefined,
-            items: o.items || [],
+            items:
+              (o.items || []).map((item: any) => ({
+                name: item.name,
+                quantity: item.quantity,
+                notes: item.customization || item.notes,
+              })) || [],
             createdAt: o.created_at || o.createdAt || new Date().toISOString(),
             total: o.total_cents || o.total || 0,
             pickup_time: o.requested_pickup_time
@@ -197,12 +269,17 @@ export const KanbanBoard = () => {
             order_type: o.order_type,
             status: o.status,
             payment_status: o.payment_status,
+            payment_method: o.payment_method,
             delivery_provider: o.delivery_provider,
             delivery_tracking_url: o.delivery_tracking_url,
             delivery_status: o.delivery_status,
             driver_id: o.driver_id,
             driver_location: o.driver_location,
           };
+          if (printingConfig.enabled && printingConfig.autoPrint && !hasPrinted(order.id)) {
+            printOrder(order);
+            markPrinted(order.id);
+          }
           const target = getColumnForOrder(order);
           mapped[target].push(order);
         });
@@ -212,7 +289,17 @@ export const KanbanBoard = () => {
       }
     };
     fetchOrders();
-  }, []);
+  }, [printingConfig.autoPrint, printingConfig.enabled, printingConfig.provider]);
+
+  useEffect(() => {
+    localStorage.setItem("helpo_print_on_accept", String(printOnAccept));
+  }, [printOnAccept]);
+  useEffect(() => {
+    const stored = localStorage.getItem("helpo_print_on_accept");
+    if (stored === null) {
+      setPrintOnAccept(printingConfig.printOnAccept);
+    }
+  }, [printingConfig.printOnAccept]);
 
   useEffect(() => {
     if (!driversEnabled) return;
@@ -242,12 +329,8 @@ export const KanbanBoard = () => {
     // Block drag if payment not settled and move is into production columns
     const dragged = orders[startCol][source.index];
     const blockedTargets: AllColumnKey[] = ["COOKING", "READY", "DONE", "ON_THE_WAY"];
-    const requiresPayment =
-      dragged.payment_status &&
-      !["PAID"].includes(dragged.payment_status) &&
-      ["REFUNDED", "REFUNDED_PARTIAL", "DISPUTED", "ON_HOLD", "FAILED", "UNPAID", "PENDING"].includes(
-        dragged.payment_status,
-      );
+    const blockedPaymentStatuses = new Set(["REFUNDED", "REFUNDED_PARTIAL", "DISPUTED", "ON_HOLD", "FAILED"]);
+    const requiresPayment = !!dragged.payment_status && blockedPaymentStatuses.has(dragged.payment_status);
     if (requiresPayment && blockedTargets.includes(endCol)) {
       return;
     }
@@ -268,6 +351,16 @@ export const KanbanBoard = () => {
     setOrders(optimistic);
 
     try {
+      const movedOrder = orders[startCol].find((o) => o.id === draggableId) || dragged;
+      if (
+        printOnAccept &&
+        printingConfig.enabled &&
+        statusForTarget === "COOKING" &&
+        !hasPrinted(movedOrder.id)
+      ) {
+        printOrder(movedOrder);
+        markPrinted(movedOrder.id);
+      }
       if (statusForTarget) {
         await api.patch(`/api/orders/${draggableId}/status`, { status: statusForTarget });
       }
@@ -283,12 +376,8 @@ export const KanbanBoard = () => {
     const next = STATUS_FLOW[current];
     if (!next) return;
     const blockedTargets: AllColumnKey[] = ["COOKING", "READY", "DONE", "ON_THE_WAY"];
-    const requiresPayment =
-      order.payment_status &&
-      !["PAID"].includes(order.payment_status) &&
-      ["REFUNDED", "REFUNDED_PARTIAL", "DISPUTED", "ON_HOLD", "FAILED", "UNPAID", "PENDING"].includes(
-        order.payment_status,
-      );
+    const blockedPaymentStatuses = new Set(["REFUNDED", "REFUNDED_PARTIAL", "DISPUTED", "ON_HOLD", "FAILED"]);
+    const requiresPayment = !!order.payment_status && blockedPaymentStatuses.has(order.payment_status);
     if (requiresPayment && blockedTargets.includes(next)) {
       return;
     }
@@ -302,6 +391,10 @@ export const KanbanBoard = () => {
     setOrders(optimistic);
 
     try {
+      if (printOnAccept && printingConfig.enabled && next === "COOKING" && !hasPrinted(order.id)) {
+        printOrder(order);
+        markPrinted(order.id);
+      }
       if (statusForTarget) {
         await api.patch(`/api/orders/${order.id}/status`, { status: statusForTarget });
       }
@@ -395,6 +488,34 @@ export const KanbanBoard = () => {
           Statusänderungen sind deaktiviert. Bitte aktiviere „Orders: Status ändern“ in den Einstellungen.
         </div>
       ) : null}
+      {printingConfig.enabled && printingConfig.provider === "rawbt" && !isAndroid ? (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+          RawBT benötigt Android. Bitte nutze das Tablet oder stelle auf „Browser drucken“ um.
+        </div>
+      ) : null}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3">
+        <div>
+          <p className="text-sm font-semibold text-slate-900">Live-Bestellungen</p>
+          <p className="text-xs text-slate-500">Schnell drucken oder direkt weiterziehen.</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-600">
+            <Switch
+              checked={printOnAccept}
+              onCheckedChange={setPrintOnAccept}
+              disabled={!printingConfig.enabled}
+            />
+            Beim Annehmen drucken
+          </div>
+          <button
+            type="button"
+            className="text-xs font-semibold text-slate-500 hover:text-slate-700"
+            onClick={() => window.location.assign("/dashboard/printing")}
+          >
+            Drucker einrichten
+          </button>
+        </div>
+      </div>
 
       <DragDropContext onDragEnd={onDragEnd}>
         <div className={`flex-1 overflow-y-auto ${!canMoveStatus ? "opacity-80" : ""}`}>
@@ -458,6 +579,19 @@ export const KanbanBoard = () => {
                               ? (driverId) => handleAssignDriver(order, driverId)
                               : undefined
                           }
+                          canPrint={printingConfig.enabled}
+                          onPrint={
+                            printingConfig.enabled
+                              ? () =>
+                                  (() => {
+                                    if (!confirmReprintIfNeeded(order)) return;
+                                    printOrder(order);
+                                    markPrinted(order.id);
+                                  })()
+                              : undefined
+                          }
+                          isPrinted={hasPrinted(order.id)}
+                          printedAtLabel={formatPrintedAt(order.id)}
                           onPickupTimeSave={
                             order.order_type === "PICKUP"
                               ? (time) => handlePickupTimeSave(order, time)

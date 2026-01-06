@@ -1,5 +1,6 @@
 export type OrderCardData = {
   id: string;
+  order_code?: string | null;
   items: { name: string; quantity: number; notes?: string }[];
   total_cents: number;
   address?: string;
@@ -10,6 +11,7 @@ export type OrderCardData = {
   order_type?: string;
   status?: string;
   payment_status?: string;
+  payment_method?: string;
   delivery_provider?: string;
   delivery_tracking_url?: string | null;
   delivery_status?: string | null;

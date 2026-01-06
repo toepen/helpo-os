@@ -17,6 +17,13 @@ from app.core.notifications import notify_order_event
 from app.core.notifications import notify_customer_message
 from app.core.delivery import build_delivery_provider
 from app.core.redis import get_driver_location
+from app.core.order_lifecycle import (
+    get_order_anchor,
+    get_order_expiry,
+    is_order_expired,
+    resolve_archive_action,
+    resolve_lifecycle_config,
+)
 from app.core.tenant_settings import get_tenant_settings
 from app.domain.models import Order, Review, Tenant, ConversationMessage
 from app.domain.schemas import OrderStatusUpdate
@@ -36,19 +43,16 @@ async def list_orders(
     tenant_id: str = Depends(get_current_tenant_id),
 ):
     await _ensure_orders_enabled(db, tenant_id)
+    settings_row = await get_tenant_settings(db, tenant_id)
     stmt = select(Order).options(selectinload(Order.items)).where(Order.tenant_id == tenant_id)
     result = await db.execute(stmt)
     orders = result.scalars().all()
-    cutoff = datetime.utcnow() - timedelta(hours=48)
     live_statuses = {"ASSIGNED", "PICKED_UP"}
     def should_hide(order: Order) -> bool:
         if order.status in {"DONE", "DELIVERED", "CANCELLED"}:
             return True
-        if order.created_at and order.created_at < cutoff:
-            bad_payments = {"UNPAID", "PENDING", "FAILED", "ON_HOLD"}
-            payment_status = order.payment_status.value if hasattr(order.payment_status, "value") else str(order.payment_status)
-            if payment_status in bad_payments and order.status in {"NEW", "COOKING", "READY", "ON_HOLD"}:
-                return True
+        if is_order_expired(order, settings_row):
+            return True
         return False
     payload = []
     for o in orders:
@@ -60,6 +64,7 @@ async def list_orders(
         payload.append(
             {
                 "id": o.id,
+                "order_code": o.order_code,
                 "status": o.status,
                 "payment_status": o.payment_status,
                 "total_cents": o.total_cents,
@@ -206,6 +211,37 @@ async def update_order_status(
             schedule_review_request(order.customer_phone_id, order.id, tenant_id_dep, delay_seconds=7200)
 
     return {"id": order.id, "status": order.status, "notified": True}
+
+
+@router.get("/{order_id}/lifecycle", status_code=status.HTTP_200_OK)
+async def get_order_lifecycle(
+    order_id: str,
+    db: AsyncSession = Depends(get_db),
+    tenant_id: str = Depends(get_current_tenant_id),
+):
+    await _ensure_orders_enabled(db, tenant_id)
+    result = await db.execute(select(Order).where(Order.id == order_id, Order.tenant_id == tenant_id))
+    order = result.scalar_one_or_none()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    settings_row = await get_tenant_settings(db, tenant_id)
+    config = resolve_lifecycle_config(settings_row)
+    anchor = get_order_anchor(order)
+    expiry = get_order_expiry(order, settings_row)
+    return {
+        "order_id": order.id,
+        "status": order.status,
+        "anchor_time": anchor.isoformat(),
+        "expires_at": expiry.isoformat(),
+        "expired": is_order_expired(order, settings_row),
+        "archive_action": resolve_archive_action(order, settings_row),
+        "config": {
+            "auto_archive_enabled": config.auto_archive_enabled,
+            "grace_hours": config.grace_hours,
+            "new_unpaid_ttl_hours": config.new_unpaid_ttl_hours,
+            "archive_action": config.archive_action,
+        },
+    }
 
 
 async def send_whatsapp_notification(

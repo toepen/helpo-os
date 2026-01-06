@@ -7,6 +7,7 @@ from sqlalchemy.orm import selectinload
 
 from app.api.deps import get_current_tenant_id
 from app.core.database import get_db
+from app.core.order_lifecycle import is_order_expired
 from app.core.tenant_settings import get_tenant_settings
 from app.domain.models import Review, Order, PaymentStatus, MarketingOptOut
 import redis.asyncio as redis
@@ -198,6 +199,7 @@ async def report_orders(
         .order_by(Order.created_at.desc())
     )
     orders = result.scalars().all()
+    settings_row = await get_tenant_settings(db, tenant_id)
     return [
         {
             "id": o.id,
@@ -209,6 +211,13 @@ async def report_orders(
             "total_cents": o.total_cents,
             "invoice_url": o.invoice_url,
             "order_type": o.order_type.value if hasattr(o.order_type, "value") else o.order_type,
+            "archive_reason": (
+                "AUTO_ARCHIVE"
+                if o.status == "CANCELLED" and is_order_expired(o, settings_row)
+                else "MANUAL_CANCEL"
+                if o.status == "CANCELLED"
+                else "COMPLETED"
+            ),
             "items": [
                 {
                     "name": item.item_name,

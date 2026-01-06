@@ -10,13 +10,23 @@ except ImportError:  # pragma: no cover
 from app.core.config import settings
 from app.domain.models import Base
 
-connector = Connector() if Connector else None
+connector = None
+
+
+def _get_connector():
+    if not Connector:
+        return None
+    global connector
+    if connector is None:
+        connector = Connector()
+    return connector
 
 
 async def getconn():
-    if not connector or not IPTypes:
+    connector_instance = _get_connector()
+    if not connector_instance or not IPTypes:
         raise RuntimeError("Cloud SQL Connector not available. Set DATABASE_URL for local dev.")
-    conn = await connector.connect_async(
+    conn = await connector_instance.connect_async(
         settings.INSTANCE_CONNECTION_NAME,
         "asyncpg",
         user=settings.DB_USER,
@@ -33,7 +43,7 @@ if settings.DATABASE_URL:
         settings.DATABASE_URL,
         echo=(settings.ENV == "dev"),
     )
-elif connector:
+elif Connector:
     engine = create_async_engine(
         "postgresql+asyncpg://",
         creator=getconn,

@@ -59,9 +59,44 @@ See `backend/.env.example`. Key vars:
 - `DATABASE_URL`
 - `REDIS_HOST`, `REDIS_PORT`
 - `OPENAI_API_KEY`
+- `GEMINI_API_KEY`
+- `LLM_PROVIDER`, `LLM_MODEL`, `LLM_VISION_MODEL`, `LLM_TOOL_MODEL`
+- `EMBEDDINGS_PROVIDER`, `EMBEDDINGS_MODEL`
 - `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_ID`, `WHATSAPP_VERIFY_TOKEN`
 - `ELEVENLABS_API_KEY`, `PUBLIC_API_BASE_URL`
+- `PUBLIC_PRIVACY_URL` (optional fallback link in consent prompt)
 - `GCS_BUCKET_NAME`
+- `GCS_BUCKET_NAME_EU`, `GCS_BUCKET_NAME_ID` (optional regional buckets)
+- `LOG_REQUESTS` (set `false` to reduce API request logs)
+
+## PDF Menu Import (Poppler)
+PDF parsing uses `pdf2image`, which requires the Poppler CLI tools.
+- Local (macOS): `brew install poppler`
+- Local (Ubuntu/Debian): `sudo apt-get install poppler-utils`
+- Production: ensure Poppler is included in the container/image (see `backend/Dockerfile`).
+
+## Knowledge Base (OCR)
+Image OCR for Knowledge Base documents uses Tesseract.
+- Local (macOS): `brew install tesseract`
+- Local (Ubuntu/Debian): `sudo apt-get install tesseract-ocr`
+- Production: ensure Tesseract is included in the container/image (see `backend/Dockerfile`).
+
+### Knowledge Base (LLM Vision Fallback)
+Optional fallback that sends images to the LLM vision model when OCR fails.
+- Enabled per upload in the UI (explicit opt-in).
+- Do not enable if the file contains personal data.
+- Uses `LLM_VISION_MODEL` and provider settings.
+
+### Data Residency
+Knowledge Base uploads are stored in regional buckets when configured:
+- EU tenants use `GCS_BUCKET_NAME_EU` (fallback to `GCS_BUCKET_NAME`).
+- Indonesian tenants use `GCS_BUCKET_NAME_ID` (fallback to `GCS_BUCKET_NAME`).
+Region defaults to tenant locale (`id` => ID, otherwise EU) unless `tenant_settings.data_region` is set.
+
+### Consent (GDPR)
+Customer consent is requested on the first WhatsApp message (covers WhatsApp + AI text/voice/vision).
+If consent is missing, the bot responds with a consent prompt and only the menu link.
+Configure the privacy policy URL/version in Settings or during onboarding.
 
 ## Voice AI (Telefon-Assistent)
 Two modes:
@@ -103,6 +138,12 @@ Routes:
 ### Driver Assignment Flow
 Drivers receive assignments in three ways:
 - **Dashboard Assign**: Owner assigns a driver on the order card (READY column). Driver sees it in the app.
+
+## Docs
+- Fallback mode & outage handling: `docs/fallback-mode.md`
+- Test checklist: `docs/test-checklist.md`
+- Seed data: `docs/seed-data.md`
+- Reverse engineering: `docs/reverse-engineering.md`
 - **WhatsApp Pager**: If enabled, a WhatsApp message is sent to the driver with a login link.
 - **Tracking Link**: Customer gets a tracking link after driver assignment.
 

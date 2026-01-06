@@ -4,13 +4,20 @@ from datetime import datetime
 from typing import Any
 
 import redis.asyncio as redis
-from langchain_openai import OpenAIEmbeddings
 
+from app.core.llm import get_embeddings
 from app.core.database import AsyncSessionLocal
 from app.core.redis import redis_pool
 from app.domain.models import LlmCacheEntry
 
-_EMBEDDINGS = OpenAIEmbeddings(model="text-embedding-3-small")
+_EMBEDDINGS = None
+
+
+def _get_embeddings():
+    global _EMBEDDINGS
+    if _EMBEDDINGS is None:
+        _EMBEDDINGS = get_embeddings(model=settings.EMBEDDINGS_MODEL)
+    return _EMBEDDINGS
 
 
 def _cosine_similarity(a: list[float], b: list[float]) -> float:
@@ -38,7 +45,8 @@ async def _embed(text: str) -> list[float]:
     cleaned = (text or "").strip()
     if not cleaned:
         return []
-    return await _EMBEDDINGS.aembed_query(cleaned)
+    embeddings = _get_embeddings()
+    return await embeddings.aembed_query(cleaned)
 
 
 async def get_semantic_cache(

@@ -3,7 +3,10 @@ from sqlalchemy import select, func, desc
 from app.core.database import AsyncSessionLocal
 from app.core.geo import validate_delivery_address
 from app.core.tenant_settings import get_tenant_settings as fetch_tenant_settings
-from app.domain.models import MenuItem, MenuModifier, OrderItem, Order, Tenant
+from app.core.knowledge_cache import KnowledgeCache
+
+_knowledge_cache = KnowledgeCache()
+from app.domain.models import MenuItem, MenuModifier, OrderItem, Order, Tenant, FaqEntry, KnowledgeChunk, KnowledgeDocument
 import hashlib
 from datetime import datetime
 
@@ -156,6 +159,7 @@ async def lookup_item_details(item_name_query: str, tenant_id: str):
             "name": item.name,
             "price": f"{item.price_cents/100:.2f}€",
             "allergens": item.allergens or [],
+            "allergens_text": item.allergens_text or "",
             "tags": item.dietary_tags or [],
             "notes": item.chef_notes or "",
         }
@@ -222,7 +226,95 @@ async def find_menu_items(query: str, tenant_id: str, limit: int = 10):
                     "number": number_map.get(item.id),
                 }
             )
-        return rows
+    return rows
+
+
+async def get_faq_answer(tenant_id: str, query: str, *, locale: str | None = None):
+    q = (query or "").strip()
+    if not q:
+        return None
+
+    lowered = q.lower()
+    async with AsyncSessionLocal() as db:
+        try:
+            stmt = (
+                select(FaqEntry, MenuItem.name, func.similarity(FaqEntry.question, q).label("sim"))
+                .outerjoin(MenuItem, MenuItem.id == FaqEntry.menu_item_id)
+                .where(FaqEntry.tenant_id == tenant_id)
+                .order_by(func.similarity(FaqEntry.question, q).desc())
+                .limit(5)
+            )
+            if locale:
+                stmt = stmt.where((FaqEntry.locale == locale) | (FaqEntry.locale.is_(None)))
+            result = await db.execute(stmt)
+            rows = result.all()
+            if rows:
+                entry, item_name, score = rows[0]
+                if entry.menu_item_id and item_name:
+                    if item_name.lower() not in lowered:
+                        return None
+                if score and score >= 0.35:
+                    return {"question": entry.question, "answer": entry.answer}
+        except Exception:
+            stmt = select(FaqEntry).where(
+                FaqEntry.tenant_id == tenant_id,
+                FaqEntry.question.ilike(f"%{q}%"),
+            )
+            if locale:
+                stmt = stmt.where((FaqEntry.locale == locale) | (FaqEntry.locale.is_(None)))
+            result = await db.execute(stmt.limit(1))
+            entry = result.scalars().first()
+            if entry:
+                if entry.menu_item_id:
+                    item = await db.get(MenuItem, entry.menu_item_id)
+                    if item and item.name and item.name.lower() not in lowered:
+                        return None
+                return {"question": entry.question, "answer": entry.answer}
+    return None
+
+
+async def get_knowledge_answer(tenant_id: str, query: str):
+    q = (query or "").strip()
+    if not q:
+        return None
+    cached = _knowledge_cache.get(tenant_id, q)
+    if cached:
+        return cached
+    embedder = _knowledge_cache.embeddings()
+    vector = embedder.embed_query(q)
+    if not vector or len(vector) != 1536:
+        return None
+    async with AsyncSessionLocal() as db:
+        try:
+            stmt = (
+                select(KnowledgeChunk, KnowledgeDocument.title, KnowledgeDocument.source_url)
+                .join(KnowledgeDocument, KnowledgeDocument.id == KnowledgeChunk.document_id)
+                .where(KnowledgeChunk.tenant_id == tenant_id, KnowledgeChunk.embedding.is_not(None))
+                .order_by(KnowledgeChunk.embedding.l2_distance(vector))
+                .limit(1)
+            )
+            res = await db.execute(stmt)
+            row = res.first()
+            if not row:
+                return None
+            chunk, title, source_url = row
+            payload = {
+                "answer": chunk.content,
+                "source_title": title,
+                "source_url": source_url,
+            }
+            _knowledge_cache.set(tenant_id, q, payload)
+            return payload
+        except Exception:
+            return None
+
+
+async def warm_knowledge_cache(tenant_id: str) -> bool:
+    """
+    Lightweight warm-up: instantiate embeddings without preloading chunks.
+    """
+    _knowledge_cache.embeddings()
+    return True
 
 
 async def get_menu_item_by_id(item_id: str, tenant_id: str):

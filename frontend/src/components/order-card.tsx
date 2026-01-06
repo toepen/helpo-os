@@ -1,5 +1,20 @@
+import { useState } from "react";
 import { Draggable } from "@hello-pangea/dnd";
-import { ArrowRightCircle, Clock, ExternalLink, Loader2, Lock, MapPin, Truck, User } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowRightCircle,
+  CheckCircle2,
+  Clock,
+  CreditCard,
+  ExternalLink,
+  GripVertical,
+  Loader2,
+  Lock,
+  MapPin,
+  Printer,
+  Truck,
+  User,
+} from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { de } from "date-fns/locale";
 
@@ -15,6 +30,7 @@ interface OrderItem {
 
 interface OrderProps {
   id: string;
+  order_code?: string | null;
   index: number;
   customerHash: string; // e.g. "User-4829"
   customerName?: string;
@@ -27,6 +43,7 @@ interface OrderProps {
   phone?: string;
   onPickupTimeSave?: (time: string) => void;
   payment_status?: string;
+  payment_method?: string;
   status?: string;
   delivery_provider?: string;
   delivery_tracking_url?: string | null;
@@ -45,10 +62,15 @@ interface OrderProps {
   historyOpen?: boolean;
   historyItems?: { role: string; content: string; created_at?: string }[];
   historyLoading?: boolean;
+  canPrint?: boolean;
+  onPrint?: () => void;
+  isPrinted?: boolean;
+  printedAtLabel?: string;
 }
 
 export const OrderCard = ({
   id,
+  order_code,
   index,
   address,
   items,
@@ -58,6 +80,7 @@ export const OrderCard = ({
   order_type,
   onPickupTimeSave,
   payment_status,
+  payment_method,
   customerName,
   onAdvance,
   delivery_tracking_url,
@@ -75,17 +98,25 @@ export const OrderCard = ({
   historyItems,
   historyLoading,
   dragDisabled,
+  canPrint,
+  onPrint,
+  isPrinted,
+  printedAtLabel,
 }: OrderProps) => {
-  const paymentBadge =
-    payment_status === "PAID"
-      ? "bg-green-100 text-green-800 border-green-200"
-      : payment_status === "FAILED"
-        ? "bg-red-100 text-red-700 border-red-200"
-        : payment_status === "REFUNDED" || payment_status === "REFUNDED_PARTIAL"
-          ? "bg-amber-100 text-amber-800 border-amber-200"
-          : payment_status === "DISPUTED" || payment_status === "ON_HOLD"
-            ? "bg-yellow-100 text-yellow-800 border-yellow-200"
-          : "bg-slate-100 text-slate-700 border-slate-200";
+  const [expanded, setExpanded] = useState(false);
+  const itemPreview = items.slice(0, 2);
+  const hasMoreItems = items.length > itemPreview.length;
+  const isPaid = payment_status === "PAID";
+  const paymentLabel = isPaid ? "Bezahlt" : "Unbezahlt";
+  const orderTypeLabel = order_type === "DELIVERY" ? "Lieferung" : "Abholung";
+  const paymentMethodLabel = payment_method
+    ? {
+        CASH: "Bar",
+        STRIPE: "Karte",
+        PAYPAL: "PayPal",
+        CARD_AT_DOOR: "Karte vor Ort",
+      }[payment_method] || payment_method.replace(/_/g, " ")
+    : null;
   const trackingActive =
     !!delivery_tracking_url &&
     !!delivery_status &&
@@ -113,7 +144,7 @@ export const OrderCard = ({
         >
           <Card
             className={cn(
-              "border-2 shadow-sm touch-manipulation transition-colors",
+              "border-2 shadow-sm touch-manipulation transition-colors cursor-grab active:cursor-grabbing hover:border-[color:var(--accent-300)]",
               snapshot.isDragging
                 ? "border-[color:var(--accent-500)] shadow-xl rotate-2"
                 : "border-slate-200",
@@ -121,10 +152,35 @@ export const OrderCard = ({
           >
             <CardHeader className="p-4 pb-2 flex flex-row justify-between items-start space-y-0">
               <div className="flex flex-col">
-                <CardTitle className="text-lg font-bold">
-                  {customerName || "Gast"}
-                </CardTitle>
-                <span className="text-[11px] text-slate-500">#{id.slice(-6)}</span>
+                <div className="flex items-center gap-2">
+                  <GripVertical className="h-4 w-4 text-slate-300" />
+                  <CardTitle className="text-lg font-bold">
+                    {customerName || "Gast"}
+                  </CardTitle>
+                </div>
+                <span className="text-[11px] text-slate-500">#{order_code || id.slice(-6)}</span>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                    {order_type === "DELIVERY" ? <Truck className="h-3 w-3" /> : <User className="h-3 w-3" />}
+                    {orderTypeLabel}
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                      isPaid
+                        ? "bg-emerald-100 text-emerald-700"
+                        : "bg-amber-100 text-amber-700"
+                    }`}
+                  >
+                    {isPaid ? <CheckCircle2 className="h-3 w-3" /> : <AlertTriangle className="h-3 w-3" />}
+                    {paymentLabel}
+                  </span>
+                  {paymentMethodLabel ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                      <CreditCard className="h-3 w-3" />
+                      {paymentMethodLabel}
+                    </span>
+                  ) : null}
+                </div>
                 <div className="flex items-center text-slate-500 text-xs mt-1">
                   <Clock className="w-3 h-3 mr-1" />
                   {formatDistanceToNow(new Date(createdAt), { addSuffix: true, locale: de })}
@@ -153,6 +209,26 @@ export const OrderCard = ({
                   <span className="text-slate-400" title="Statusänderung deaktiviert" aria-label="Statusänderung deaktiviert">
                     <Lock className="w-5 h-5" />
                   </span>
+                ) : null}
+                {canPrint && onPrint ? (
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 rounded-full border border-slate-200 px-2 py-1 text-[10px] font-semibold text-slate-600 hover:text-slate-900"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onPrint();
+                    }}
+                    title={isPrinted ? "Bon erneut drucken" : "Bon drucken"}
+                    aria-label={isPrinted ? "Bon erneut drucken" : "Bon drucken"}
+                  >
+                    <Printer className="w-4 h-4" />
+                    {isPrinted ? "Reprint" : "Drucken"}
+                  </button>
+                ) : null}
+                {isPrinted ? (
+                  <Badge className="bg-slate-100 text-slate-600 border border-slate-200 text-[10px] uppercase tracking-wide">
+                    Gedruckt{printedAtLabel ? ` · ${printedAtLabel}` : ""}
+                  </Badge>
                 ) : null}
                 {delivery_tracking_url ? (
                   <a
@@ -188,33 +264,45 @@ export const OrderCard = ({
                 <Badge variant="secondary" className="text-base font-semibold">
                   {(total / 100).toFixed(2).replace(".", ",")} €
                 </Badge>
-                {payment_status && (
-                  <Badge variant="outline" className={cn("text-[11px] border", paymentBadge)}>
-                    {payment_status}
+                {payment_method ? (
+                  <Badge variant="outline" className="text-[11px] border border-slate-200 text-slate-600">
+                    {payment_method}
                   </Badge>
-                )}
+                ) : null}
               </div>
             </CardHeader>
 
             <CardContent className="p-4 pt-2">
               {/* Items List */}
-              <ul className="space-y-3 mb-4">
-                {items.map((item, idx) => (
+              <ul className="space-y-2 mb-3">
+                {(expanded ? items : itemPreview).map((item, idx) => (
                   <li
                     key={idx}
                     className="flex justify-between items-start border-b border-slate-100 pb-1 last:border-0"
                   >
-                    <span className="font-bold text-lg">
+                    <span className="font-semibold text-sm">
                       {item.quantity}x {item.name}
                     </span>
                     {item.notes && (
-                      <span className="text-red-500 text-xs font-bold bg-red-50 px-1 rounded block mt-1">
+                      <span className="text-red-500 text-[10px] font-semibold bg-red-50 px-1 rounded block mt-1">
                         ⚠️ {item.notes}
                       </span>
                     )}
                   </li>
                 ))}
               </ul>
+              {hasMoreItems ? (
+                <button
+                  type="button"
+                  className="text-xs font-semibold text-[color:var(--accent-600)] hover:text-[color:var(--accent-700)]"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setExpanded((prev) => !prev);
+                  }}
+                >
+                  {expanded ? "Weniger anzeigen" : `+${items.length - itemPreview.length} weitere anzeigen`}
+                </button>
+              ) : null}
 
               {/* Delivery / Pickup Info */}
               {address ? (

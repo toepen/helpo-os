@@ -1,7 +1,9 @@
 import re
+from datetime import datetime
 from typing import Optional
 
-from langchain_openai import ChatOpenAI
+from app.core.llm import get_chat_model
+from app.core.config import settings
 
 from langchain_core.messages import AIMessage
 
@@ -28,24 +30,37 @@ def _is_simulator_phone(phone: Optional[str]) -> bool:
     return bool(re.match(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", phone))
 
 
+def _extract_wamid_from_outputs(outputs: list[dict]) -> Optional[str]:
+    if not outputs:
+        return None
+    meta = outputs[-1].get("_meta") or {}
+    return meta.get("wamid")
+
+
 async def _notify_with_db(tenant_id: str, phone: str, text: str, *, force_simulator: bool | None = None):
     if not phone:
         return
     is_simulator = force_simulator if force_simulator is not None else _is_simulator_phone(phone)
 
+    send_response = None
     if is_simulator:
         await append_history(tenant_id, phone, [AIMessage(content=text)])
     else:
-        await send_whatsapp_message(
+        send_response = await send_whatsapp_message(
             to=phone,
             text=text,
-            phone_id=settings.WHATSAPP_PHONE_ID,
+            tenant_id=tenant_id,
         )
         await append_history(tenant_id, phone, [AIMessage(content=text)])
 
     async with AsyncSessionLocal() as db:
         try:
             channel = MessageChannel.SIMULATOR if is_simulator else MessageChannel.WHATSAPP
+            wamid = None
+            if not is_simulator and isinstance(send_response, dict):
+                messages_resp = send_response.get("messages") or []
+                if messages_resp:
+                    wamid = messages_resp[0].get("id")
             await record_conversation_messages(
                 db,
                 tenant_id=tenant_id,
@@ -56,6 +71,9 @@ async def _notify_with_db(tenant_id: str, phone: str, text: str, *, force_simula
                         "sender_type": MessageSender.BOT,
                         "direction": MessageDirection.OUTBOUND,
                         "content": text,
+                        "external_message_id": wamid,
+                        "delivery_status": "sent" if wamid else None,
+                        "delivery_status_at": datetime.utcnow() if wamid else None,
                     }
                 ],
                 publish=True,
@@ -171,7 +189,7 @@ async def _maybe_paraphrase(
     )
     user = f"Sprache: {locale}. Persona: {persona}.\nAbsatz:\n{body}"
     try:
-        llm = ChatOpenAI(model="gpt-4o-mini", temperature=0.2)
+        llm = get_chat_model(model=settings.LLM_MODEL, temperature=0.2)
         resp = await llm.ainvoke([{"role": "system", "content": system}, {"role": "user", "content": user}])
         paraphrased = (resp.content or "").strip()
         if paraphrased:
@@ -199,6 +217,7 @@ async def notify_order_event(
     items_text = None
     total_cents = None
     tenant_settings = None
+    customer = None
     async with AsyncSessionLocal() as db:
         template = None
         try:
@@ -214,9 +233,10 @@ async def notify_order_event(
                 )
                 items_text = _format_order_items(items_result.scalars().all())
             cust_row = await db.execute(
-                select(Customer.preferred_locale).where(Customer.tenant_id == tenant_id, Customer.phone_id == phone)
+                select(Customer).where(Customer.tenant_id == tenant_id, Customer.phone_id == phone)
             )
-            locale = cust_row.scalar_one_or_none() or None
+            customer = cust_row.scalars().first()
+            locale = customer.preferred_locale if customer else None
             if not locale:
                 tenant_settings = await get_tenant_settings(db, tenant_id)
                 locale = tenant_settings.locale if tenant_settings else "de"
@@ -292,11 +312,13 @@ async def notify_order_event(
 
         persona = tenant_settings.ai_persona_instructions if tenant_settings else "Sei höflich und effizient."
         paraphrase_enabled = bool((tenant_settings.feature_flags or {}).get("llm_paraphrase")) if tenant_settings else False
+        llm_required = bool(getattr(tenant_settings, "consent_require_llm_text", True)) if tenant_settings else True
+        llm_allowed = True if simulator else (not llm_required or bool(getattr(customer, "consent_llm_text", False)))
         preview_text = await _maybe_paraphrase(
             preview_text,
             locale=locale or "de",
             persona=persona,
-            enabled=paraphrase_enabled,
+            enabled=paraphrase_enabled and llm_allowed,
         )
 
         if not simulator:
@@ -323,7 +345,7 @@ async def notify_order_event(
             await send_template_message(
                 to=phone,
                 template_name=template.name,
-                phone_id=settings.WHATSAPP_PHONE_ID,
+                tenant_id=tenant_id,
                 components=components or None,
                 language_code=template.locale or locale or "de",
             )
@@ -331,6 +353,7 @@ async def notify_order_event(
             preview_text = append_order_manage_link(preview_text, manage_link)
             await _notify_with_db(tenant_id, phone, preview_text, force_simulator=True)
             if status == "CREATED":
+                outputs: list[dict] = []
                 await send_interactive_message(
                     to=phone,
                     body_text=preview_text,
@@ -338,8 +361,32 @@ async def notify_order_event(
                         {"id": f"order_change:{order_id}", "title": "Ändern"},
                         {"id": f"order_cancel:{order_id}", "title": "Stornieren"},
                     ],
-                    phone_id=settings.WHATSAPP_PHONE_ID,
+                    tenant_id=tenant_id,
+                    state_outputs=outputs,
                 )
+                try:
+                    wamid = _extract_wamid_from_outputs(outputs)
+                    async with AsyncSessionLocal() as db:
+                        await record_conversation_messages(
+                            db,
+                            tenant_id=tenant_id,
+                            channel=MessageChannel.WHATSAPP,
+                            external_id=phone,
+                            messages=[
+                                {
+                                    "sender_type": MessageSender.BOT,
+                                    "direction": MessageDirection.OUTBOUND,
+                                    "content": preview_text,
+                                    "payload": outputs[-1] if outputs else None,
+                                    "external_message_id": wamid,
+                                    "delivery_status": "sent" if wamid else None,
+                                    "delivery_status_at": datetime.utcnow() if wamid else None,
+                                }
+                            ],
+                            publish=True,
+                        )
+                except Exception:
+                    pass
                 await set_last_order_for_phone(tenant_id, phone, order_id)
             return
 
@@ -361,11 +408,13 @@ async def notify_order_event(
         total_cents=total_cents,
     )
     if tenant_settings:
+        llm_required = bool(getattr(tenant_settings, "consent_require_llm_text", True))
+        llm_allowed = True if simulator else (not llm_required or bool(getattr(customer, "consent_llm_text", False)))
         text = await _maybe_paraphrase(
             text,
             locale=locale or "de",
             persona=tenant_settings.ai_persona_instructions or "Sei höflich und effizient.",
-            enabled=bool((tenant_settings.feature_flags or {}).get("llm_paraphrase")),
+            enabled=bool((tenant_settings.feature_flags or {}).get("llm_paraphrase")) and llm_allowed,
         )
     manage_link = build_order_manage_link(tenant_id, order_code, phone) if status == "CREATED" else None
     text = append_order_manage_link(text, manage_link)
@@ -378,6 +427,7 @@ async def notify_order_event(
         await set_last_order_for_phone(tenant_id, phone, order_id)
         return
     if status == "CREATED" and order_code and not simulator:
+        outputs: list[dict] = []
         await send_interactive_message(
             to=phone,
             body_text=text,
@@ -385,8 +435,32 @@ async def notify_order_event(
                 {"id": f"order_change:{order_id}", "title": "Ändern"},
                 {"id": f"order_cancel:{order_id}", "title": "Stornieren"},
             ],
-            phone_id=settings.WHATSAPP_PHONE_ID,
+            tenant_id=tenant_id,
+            state_outputs=outputs,
         )
+        try:
+            wamid = _extract_wamid_from_outputs(outputs)
+            async with AsyncSessionLocal() as db:
+                await record_conversation_messages(
+                    db,
+                    tenant_id=tenant_id,
+                    channel=MessageChannel.WHATSAPP,
+                    external_id=phone,
+                    messages=[
+                        {
+                            "sender_type": MessageSender.BOT,
+                            "direction": MessageDirection.OUTBOUND,
+                            "content": text,
+                            "payload": outputs[-1] if outputs else None,
+                            "external_message_id": wamid,
+                            "delivery_status": "sent" if wamid else None,
+                            "delivery_status_at": datetime.utcnow() if wamid else None,
+                        }
+                    ],
+                    publish=True,
+                )
+        except Exception:
+            pass
         await _notify_with_db(tenant_id, phone, text, force_simulator=True)
         await set_last_order_for_phone(tenant_id, phone, order_id)
         return

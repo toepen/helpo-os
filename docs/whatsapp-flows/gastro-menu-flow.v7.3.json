@@ -1,0 +1,653 @@
+{
+  "version": "7.3",
+  "data_api_version": "3.0",
+  "data_channel_uri": "https://example.com/api/wa-flow/<WABA_ID>",
+  "routing_model": {
+    "WELCOME": [
+      "ADDRESS",
+      "MENU"
+    ],
+    "ADDRESS": [
+      "MENU"
+    ],
+    "MENU": [
+      "ITEM_DETAILS"
+    ],
+    "ITEM_DETAILS": [
+      "CONFIRM"
+    ],
+    "CONFIRM": [
+      "PAYMENT"
+    ],
+    "PAYMENT": [
+      "PAYMENT_LINK",
+      "DONE"
+    ],
+    "PAYMENT_LINK": [
+      "DONE"
+    ],
+    "DONE": []
+  },
+  "screens": [
+    {
+      "id": "WELCOME",
+      "title": "Start",
+      "data": {
+        "tenant_id": {
+          "type": "string",
+          "__example__": "demo-tenant"
+        },
+        "order_types": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            }
+          },
+          "__example__": [
+            {
+              "id": "pickup",
+              "title": "Abholung"
+            },
+            {
+              "id": "delivery",
+              "title": "Lieferung"
+            }
+          ]
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "welcome_form",
+            "children": [
+              {
+                "type": "RadioButtonsGroup",
+                "label": "Bestellart",
+                "name": "order_type",
+                "required": true,
+                "data-source": "${data.order_types}"
+              },
+              {
+                "type": "TextInput",
+                "label": "Name",
+                "name": "customer_name",
+                "input-type": "text",
+                "required": true
+              },
+              {
+                "type": "TextInput",
+                "label": "Telefon",
+                "name": "customer_phone",
+                "input-type": "phone",
+                "required": true,
+                "helper-text": "Fuer Rueckfragen"
+              },
+              {
+                "type": "Footer",
+                "label": "Weiter",
+                "on-click-action": {
+                  "name": "data_exchange",
+                  "payload": {
+                    "tenant_id": "${data.tenant_id}",
+                    "order_type": "${form.order_type}",
+                    "customer_name": "${form.customer_name}",
+                    "customer_phone": "${form.customer_phone}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "ADDRESS",
+      "title": "Lieferadresse",
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "address_form",
+            "children": [
+              {
+                "type": "TextInput",
+                "label": "Adresse",
+                "name": "address",
+                "input-type": "text",
+                "required": true,
+                "helper-text": "Strasse, Hausnummer, PLZ"
+              },
+              {
+                "type": "TextArea",
+                "label": "Hinweise fuer Fahrer",
+                "name": "address_note",
+                "required": false,
+                "helper-text": "Klingel, Etage, Besonderheiten",
+                "max-length": 140
+              },
+              {
+                "type": "Footer",
+                "label": "Weiter",
+                "on-click-action": {
+                  "name": "data_exchange",
+                  "payload": {
+                    "tenant_id": "${screen.WELCOME.data.tenant_id}",
+                    "order_type": "${screen.WELCOME.form.order_type}",
+                    "customer_name": "${screen.WELCOME.form.customer_name}",
+                    "customer_phone": "${screen.WELCOME.form.customer_phone}",
+                    "address": "${form.address}",
+                    "address_note": "${form.address_note}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "MENU",
+      "title": "Menue",
+      "data": {
+        "list_items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "main-content": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "metadata": {
+                    "type": "string"
+                  }
+                }
+              },
+              "end": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  }
+                }
+              },
+              "start": {
+                "type": "object",
+                "properties": {
+                  "image": {
+                    "type": "string"
+                  },
+                  "alt-text": {
+                    "type": "string"
+                  }
+                }
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "on-click-action": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "next": {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "payload": {
+                    "type": "object",
+                    "properties": {
+                      "selected_item_id": {
+                        "type": "string"
+                      },
+                      "selected_item_name": {
+                        "type": "string"
+                      },
+                      "selected_item_price": {
+                        "type": "string"
+                      },
+                      "selected_item_description": {
+                        "type": "string"
+                      },
+                      "selected_item_allergens": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "__example__": [
+            {
+              "id": "margherita",
+              "main-content": {
+                "title": "Margherita",
+                "description": "Tomate, Mozzarella, Basilikum",
+                "metadata": "Allergene: 1, 7"
+              },
+              "end": {
+                "title": "8,50 EUR"
+              },
+              "start": {
+                "image": "data:image/jpeg;base64,EXAMPLE_BASE64_IMAGE",
+                "alt-text": "Margherita"
+              },
+              "tags": [
+                "1",
+                "7"
+              ],
+              "on-click-action": {
+                "name": "navigate",
+                "next": {
+                  "type": "screen",
+                  "name": "ITEM_DETAILS"
+                },
+                "payload": {
+                  "selected_item_id": "margherita",
+                  "selected_item_name": "Margherita",
+                  "selected_item_price": "8,50 EUR",
+                  "selected_item_description": "Tomate, Mozzarella, Basilikum",
+                  "selected_item_allergens": "1, 7"
+                }
+              }
+            },
+            {
+              "id": "salami",
+              "main-content": {
+                "title": "Salami",
+                "description": "Rindersalami, Mozzarella",
+                "metadata": "Allergene: 1, 7"
+              },
+              "end": {
+                "title": "9,50 EUR"
+              },
+              "start": {
+                "image": "data:image/jpeg;base64,EXAMPLE_BASE64_IMAGE",
+                "alt-text": "Salami"
+              },
+              "tags": [
+                "1",
+                "7"
+              ],
+              "on-click-action": {
+                "name": "navigate",
+                "next": {
+                  "type": "screen",
+                  "name": "ITEM_DETAILS"
+                },
+                "payload": {
+                  "selected_item_id": "salami",
+                  "selected_item_name": "Salami",
+                  "selected_item_price": "9,50 EUR",
+                  "selected_item_description": "Rindersalami, Mozzarella",
+                  "selected_item_allergens": "1, 7"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "NavigationList",
+            "name": "menu_catalog",
+            "label": "Speisekarte",
+            "list-items": "${data.list_items}",
+            "media-size": "regular"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ITEM_DETAILS",
+      "title": "Details",
+      "data": {
+        "selected_item_id": {
+          "type": "string",
+          "__example__": "margherita"
+        },
+        "selected_item_name": {
+          "type": "string",
+          "__example__": "Margherita"
+        },
+        "selected_item_price": {
+          "type": "string",
+          "__example__": "8,50 EUR"
+        },
+        "selected_item_description": {
+          "type": "string",
+          "__example__": "Tomate, Mozzarella, Basilikum"
+        },
+        "selected_item_allergens": {
+          "type": "string",
+          "__example__": "1, 7"
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "item_details_form",
+            "children": [
+              {
+                "type": "TextHeading",
+                "text": "${data.selected_item_name}"
+              },
+              {
+                "type": "TextBody",
+                "text": "${data.selected_item_description}"
+              },
+              {
+                "type": "TextCaption",
+                "text": "Allergene: ${data.selected_item_allergens}"
+              },
+              {
+                "type": "TextCaption",
+                "text": "Preis: ${data.selected_item_price}"
+              },
+              {
+                "type": "TextInput",
+                "label": "Menge",
+                "name": "quantity",
+                "input-type": "number",
+                "required": true,
+                "helper-text": "Zahl eingeben"
+              },
+              {
+                "type": "TextArea",
+                "label": "Extra Wuensche",
+                "name": "notes",
+                "required": false,
+                "helper-text": "Allergene, Wuensche, Hinweise",
+                "max-length": 200
+              },
+              {
+                "type": "Footer",
+                "label": "Weiter",
+                "on-click-action": {
+                  "name": "navigate",
+                  "next": {
+                    "type": "screen",
+                    "name": "CONFIRM"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "CONFIRM",
+      "title": "Bestaetigen",
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "confirm_form",
+            "children": [
+              {
+                "type": "TextHeading",
+                "text": "Zusammenfassung"
+              },
+              {
+                "type": "TextBody",
+                "text": "Gericht: ${screen.ITEM_DETAILS.data.selected_item_name}"
+              },
+              {
+                "type": "TextBody",
+                "text": "Menge: ${screen.ITEM_DETAILS.form.quantity}"
+              },
+              {
+                "type": "TextBody",
+                "text": "Preis: ${screen.ITEM_DETAILS.data.selected_item_price}"
+              },
+              {
+                "type": "TextBody",
+                "text": "Hinweise: ${screen.ITEM_DETAILS.form.notes}"
+              },
+              {
+                "type": "If",
+                "condition": "${screen.WELCOME.form.order_type} == 'delivery'",
+                "then": [
+                  {
+                    "type": "TextBody",
+                    "text": "Adresse: ${screen.ADDRESS.form.address}"
+                  },
+                  {
+                    "type": "TextBody",
+                    "text": "Fahrerhinweis: ${screen.ADDRESS.form.address_note}"
+                  }
+                ],
+                "else": []
+              },
+              {
+                "type": "Footer",
+                "label": "Weiter",
+                "on-click-action": {
+                  "name": "data_exchange",
+                  "payload": {
+                    "tenant_id": "${screen.WELCOME.data.tenant_id}",
+                    "order_type": "${screen.WELCOME.form.order_type}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "PAYMENT",
+      "title": "Zahlung",
+      "data": {
+        "payment_methods": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            }
+          },
+          "__example__": [
+            {
+              "id": "CASH",
+              "title": "Barzahlung"
+            },
+            {
+              "id": "ONLINE",
+              "title": "Online-Zahlung"
+            }
+          ]
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "payment_form",
+            "children": [
+              {
+                "type": "RadioButtonsGroup",
+                "label": "Zahlungsmethode",
+                "name": "payment_method",
+                "required": true,
+                "data-source": "${data.payment_methods}"
+              },
+              {
+                "type": "Footer",
+                "label": "Bestellung senden",
+                "on-click-action": {
+                  "name": "data_exchange",
+                  "payload": {
+                    "tenant_id": "${screen.WELCOME.data.tenant_id}",
+                    "order_type": "${screen.WELCOME.form.order_type}",
+                    "customer_name": "${screen.WELCOME.form.customer_name}",
+                    "customer_phone": "${screen.WELCOME.form.customer_phone}",
+                    "address": "${screen.ADDRESS.form.address}",
+                    "address_note": "${screen.ADDRESS.form.address_note}",
+                    "item_id": "${screen.ITEM_DETAILS.data.selected_item_id}",
+                    "quantity": "${screen.ITEM_DETAILS.form.quantity}",
+                    "item_notes": "${screen.ITEM_DETAILS.form.notes}",
+                    "payment_method": "${form.payment_method}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "PAYMENT_LINK",
+      "title": "Zahlung",
+      "data": {
+        "checkout_url": {
+          "type": "string",
+          "__example__": "https://pay.example.com/checkout"
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextHeading",
+            "text": "Bitte online bezahlen"
+          },
+          {
+            "type": "TextBody",
+            "text": "Oeffne den Zahlungslink:"
+          },
+          {
+            "type": "EmbeddedLink",
+            "text": "Zahlung oeffnen",
+            "on-click-action": {
+              "name": "open_url",
+              "url": "${data.checkout_url}"
+            }
+          },
+          {
+            "type": "Footer",
+            "label": "Weiter",
+            "on-click-action": {
+              "name": "navigate",
+              "next": {
+                "type": "screen",
+                "name": "DONE"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "DONE",
+      "title": "Fertig",
+      "terminal": true,
+      "data": {
+        "order_id": {
+          "type": "string",
+          "__example__": "order_123"
+        },
+        "order_code": {
+          "type": "string",
+          "__example__": "AB12"
+        },
+        "wa_link": {
+          "type": "string",
+          "__example__": "https://wa.me/..."
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "done_form",
+            "children": [
+              {
+                "type": "TextHeading",
+                "text": "Bestellung gesendet"
+              },
+              {
+                "type": "TextBody",
+                "text": "Danke! Wir melden uns im Chat."
+              },
+              {
+                "type": "If",
+                "condition": "${data.order_code} != ''",
+                "then": [
+                  {
+                    "type": "TextBody",
+                    "text": "Bestellcode: ${data.order_code}"
+                  }
+                ],
+                "else": []
+              },
+              {
+                "type": "Footer",
+                "label": "Fertig",
+                "on-click-action": {
+                  "name": "complete",
+                  "payload": {
+                    "order_type": "${screen.WELCOME.form.order_type}",
+                    "customer_name": "${screen.WELCOME.form.customer_name}",
+                    "customer_phone": "${screen.WELCOME.form.customer_phone}",
+                    "address": "${screen.ADDRESS.form.address}",
+                    "address_note": "${screen.ADDRESS.form.address_note}",
+                    "item_id": "${screen.ITEM_DETAILS.data.selected_item_id}",
+                    "item_name": "${screen.ITEM_DETAILS.data.selected_item_name}",
+                    "item_price": "${screen.ITEM_DETAILS.data.selected_item_price}",
+                    "quantity": "${screen.ITEM_DETAILS.form.quantity}",
+                    "item_notes": "${screen.ITEM_DETAILS.form.notes}",
+                    "payment_method": "${screen.PAYMENT.form.payment_method}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

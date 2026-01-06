@@ -5,6 +5,7 @@ from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, Stri
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, ENUM as PgEnum
 from sqlalchemy.ext.asyncio import AsyncAttrs
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from pgvector.sqlalchemy import Vector
 import enum
 from enum import Enum as PyEnum
 
@@ -60,6 +61,7 @@ class Tenant(Base):
 
     id: Mapped[str] = mapped_column(String(50), primary_key=True)  # e.g., 'dusseldorf-kebab-01'
     whatsapp_phone_id: Mapped[str] = mapped_column(String(50), unique=True, index=True)
+    whatsapp_waba_id: Mapped[Optional[str]] = mapped_column(String(50), nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(100))
     # Config for tone: 'DU' (Casual) or 'SIE' (Formal)
     language_style: Mapped[str] = mapped_column(String(10), default="DU")
@@ -77,7 +79,7 @@ class Tenant(Base):
     street: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     zip_code: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     city: Mapped[Optional[str]] = mapped_column(String, nullable=True)
-    users: Mapped[List["User"]] = relationship(back_populates="tenant")
+    tenant_users: Mapped[List["TenantUser"]] = relationship(back_populates="tenant")
     customers: Mapped[List["Customer"]] = relationship(back_populates="tenant")
 
 
@@ -100,6 +102,7 @@ class MenuItem(Base, TenantMixin):
     image_url: Mapped[Optional[str]] = mapped_column(String)  # Google Cloud Storage URL
     is_available: Mapped[bool] = mapped_column(Boolean, default=True)  # The "86" (Sold Out) toggle
     allergens: Mapped[list[str]] = mapped_column(ARRAY(String), default=[])
+    allergens_text: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     dietary_tags: Mapped[list[str]] = mapped_column(ARRAY(String), default=[])
     chef_notes: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     is_alcohol: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -116,6 +119,31 @@ class OrderType(str, enum.Enum):
     DELIVERY = "DELIVERY"
     PICKUP = "PICKUP"
     DINE_IN = "DINE_IN"
+
+
+class RequestStatus(str, enum.Enum):
+    NEW = "NEW"
+    QUALIFYING = "QUALIFYING"
+    OFFER_SENT = "OFFER_SENT"
+    SCHEDULED = "SCHEDULED"
+    IN_PROGRESS = "IN_PROGRESS"
+    DONE = "DONE"
+    DECLINED = "DECLINED"
+    ARCHIVED = "ARCHIVED"
+
+
+class RequestUrgency(str, enum.Enum):
+    EMERGENCY = "EMERGENCY"
+    HIGH = "HIGH"
+    MEDIUM = "MEDIUM"
+    LOW = "LOW"
+
+
+class RequestSource(str, enum.Enum):
+    WHATSAPP = "WHATSAPP"
+    FLOW = "FLOW"
+    VOICE = "VOICE"
+    WEB = "WEB"
 
 
 class PaymentStatus(str, enum.Enum):
@@ -193,6 +221,99 @@ class Appointment(Base, TenantMixin):
     source: Mapped[str] = mapped_column(String(20), default="WHATSAPP")
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
 
+class Request(Base, TenantMixin):
+    __tablename__ = "requests"
+
+    id: Mapped[str] = mapped_column(String(50), primary_key=True)
+    customer_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    customer_phone: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    customer_phone_id: Mapped[Optional[str]] = mapped_column(ForeignKey("customers.phone_id"), nullable=True)
+    address_json: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    category: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    object_type: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    urgency: Mapped[RequestUrgency] = mapped_column(
+        PgEnum(RequestUrgency, name="request_urgency_enum", create_type=False),
+        default=RequestUrgency.MEDIUM,
+        nullable=False,
+    )
+    status: Mapped[RequestStatus] = mapped_column(
+        PgEnum(RequestStatus, name="request_status_enum", create_type=False),
+        default=RequestStatus.NEW,
+        nullable=False,
+    )
+    preferred_windows: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    source: Mapped[RequestSource] = mapped_column(
+        PgEnum(RequestSource, name="request_source_enum", create_type=False),
+        default=RequestSource.WHATSAPP,
+        nullable=False,
+    )
+    emergency_flag: Mapped[bool] = mapped_column(Boolean, default=False)
+    summary_text: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, onupdate=datetime.utcnow)
+
+    attachments: Mapped[List["RequestAttachment"]] = relationship(back_populates="request")
+    history: Mapped[List["RequestStatusHistory"]] = relationship(back_populates="request")
+    quotes: Mapped[List["RequestQuote"]] = relationship(back_populates="request")
+    invoices: Mapped[List["RequestInvoice"]] = relationship(back_populates="request")
+
+
+class RequestAttachment(Base, TenantMixin):
+    __tablename__ = "request_attachments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    request_id: Mapped[str] = mapped_column(ForeignKey("requests.id"), nullable=False)
+    media_url: Mapped[str] = mapped_column(String, nullable=False)
+    media_type: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    label: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+
+    request: Mapped["Request"] = relationship(back_populates="attachments")
+
+
+class RequestStatusHistory(Base, TenantMixin):
+    __tablename__ = "request_status_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    request_id: Mapped[str] = mapped_column(ForeignKey("requests.id"), nullable=False)
+    from_status: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    to_status: Mapped[str] = mapped_column(String(20), nullable=False)
+    note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_by: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+
+    request: Mapped["Request"] = relationship(back_populates="history")
+
+
+class RequestQuote(Base, TenantMixin):
+    __tablename__ = "request_quotes"
+
+    id: Mapped[str] = mapped_column(String(50), primary_key=True)
+    request_id: Mapped[str] = mapped_column(ForeignKey("requests.id"), nullable=False)
+    line_items: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    total_cents: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    currency: Mapped[str] = mapped_column(String(10), default="EUR")
+    status: Mapped[str] = mapped_column(String(20), default="DRAFT")
+    sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+
+    request: Mapped["Request"] = relationship(back_populates="quotes")
+
+
+class RequestInvoice(Base, TenantMixin):
+    __tablename__ = "request_invoices"
+
+    id: Mapped[str] = mapped_column(String(50), primary_key=True)
+    request_id: Mapped[str] = mapped_column(ForeignKey("requests.id"), nullable=False)
+    invoice_url: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="OPEN")
+    issued_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    paid_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+
+    request: Mapped["Request"] = relationship(back_populates="invoices")
+
 
 class Driver(Base, TenantMixin):
     __tablename__ = "drivers"
@@ -253,9 +374,13 @@ class TenantSettings(Base, TenantMixin):
         },
     )
     feature_flags: Mapped[dict] = mapped_column(JSONB, default={})
+    message_storage_mode: Mapped[str] = mapped_column(String(20), default="redacted")
+    message_retention_days: Mapped[int] = mapped_column(Integer, default=30)
     ui_theme: Mapped[dict] = mapped_column(JSONB, default={})
+    entitlements: Mapped[dict] = mapped_column(JSONB, default={})
     reply_mode: Mapped[str] = mapped_column(String, default="TEXT")
     voice_config: Mapped[dict] = mapped_column(JSONB, default={})
+    menu_source: Mapped[dict] = mapped_column(JSONB, default={})
     appointment_mode: Mapped[str] = mapped_column(String, default="NONE")
     appointment_provider_url: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     appointment_slot_minutes: Mapped[int] = mapped_column(Integer, default=90)
@@ -274,6 +399,33 @@ class TenantSettings(Base, TenantMixin):
     minimum_order_cents: Mapped[int] = mapped_column(Integer, default=0)
     delivery_fee_cents: Mapped[int] = mapped_column(Integer, default=0)
     vat_rate_percent: Mapped[float] = mapped_column(Float, default=19.0)
+    data_region: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    consent_policy_url: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    consent_policy_version: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    consent_require_whatsapp: Mapped[bool] = mapped_column(Boolean, default=True)
+    consent_require_llm_text: Mapped[bool] = mapped_column(Boolean, default=True)
+    consent_require_llm_voice: Mapped[bool] = mapped_column(Boolean, default=True)
+    consent_require_llm_vision: Mapped[bool] = mapped_column(Boolean, default=True)
+    consent_admin_accepted_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    consent_admin_accepted_by: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    consent_admin_policy_version: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+
+
+class WhatsAppFlowKey(Base):
+    __tablename__ = "whatsapp_flow_keys"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    waba_id: Mapped[str] = mapped_column(String(50), unique=True, index=True)
+    public_key_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    public_key_pem: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    private_key_path: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    status: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=text("now()"),
+        onupdate=datetime.utcnow,
+    )
 
 
 class WhatsappTemplate(Base, TenantMixin):
@@ -324,6 +476,20 @@ class UserRole(str, PyEnum):
     KITCHEN = "KITCHEN"
 
 
+class TenantUser(Base):
+    __tablename__ = "tenant_users"
+    __table_args__ = (UniqueConstraint("tenant_id", "user_id", name="uq_tenant_user"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String, default=UserRole.OWNER.value)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+
+    tenant: Mapped["Tenant"] = relationship(back_populates="tenant_users")
+    user: Mapped["User"] = relationship(back_populates="tenant_memberships")
+
+
 class User(Base):
     """
     Mapping between Identity Provider (Firebase) and our Tenant.
@@ -334,11 +500,56 @@ class User(Base):
     id: Mapped[str] = mapped_column(String, primary_key=True)  # Firebase UID
     email: Mapped[str] = mapped_column(String, unique=True, index=True)
     full_name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
-    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), nullable=False)
-    role: Mapped[str] = mapped_column(String, default=UserRole.OWNER.value)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
 
-    tenant: Mapped["Tenant"] = relationship(back_populates="users")
+    tenant_memberships: Mapped[List["TenantUser"]] = relationship(back_populates="user")
+
+
+class FaqEntry(Base, TenantMixin):
+    __tablename__ = "faq_entries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    question: Mapped[str] = mapped_column(Text)
+    answer: Mapped[str] = mapped_column(Text)
+    locale: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    menu_item_id: Mapped[Optional[int]] = mapped_column(ForeignKey("menu_items.id"), nullable=True)
+    created_by: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    updated_by: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, onupdate=datetime.utcnow)
+
+
+class FaqTemplate(Base):
+    __tablename__ = "faq_templates"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    vertical: Mapped[str] = mapped_column(String(40), index=True)
+    locale: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    question: Mapped[str] = mapped_column(Text)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class KnowledgeDocument(Base, TenantMixin):
+    __tablename__ = "knowledge_documents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    title: Mapped[str] = mapped_column(String(200))
+    source_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    file_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    content_type: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    locale: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    created_by: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+
+
+class KnowledgeChunk(Base, TenantMixin):
+    __tablename__ = "knowledge_chunks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    document_id: Mapped[int] = mapped_column(ForeignKey("knowledge_documents.id"), nullable=False)
+    content: Mapped[str] = mapped_column(Text)
+    embedding: Mapped[Optional[list[float]]] = mapped_column(Vector(1536), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
 
 
 class Customer(Base, TenantMixin):
@@ -352,9 +563,33 @@ class Customer(Base, TenantMixin):
     total_orders: Mapped[int] = mapped_column(Integer, default=0)
     preferred_locale: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     last_order_summary: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    consent_status: Mapped[str] = mapped_column(String(20), default="PENDING")
+    consent_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    consent_source: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    consent_policy_version: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    consent_policy_url: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    consent_whatsapp: Mapped[bool] = mapped_column(Boolean, default=False)
+    consent_llm_text: Mapped[bool] = mapped_column(Boolean, default=False)
+    consent_llm_voice: Mapped[bool] = mapped_column(Boolean, default=False)
+    consent_llm_vision: Mapped[bool] = mapped_column(Boolean, default=False)
 
     orders: Mapped[List["Order"]] = relationship("Order", back_populates="customer")
     tenant: Mapped["Tenant"] = relationship(back_populates="customers")
+
+
+class ConsentEvent(Base, TenantMixin):
+    __tablename__ = "consent_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    subject_type: Mapped[str] = mapped_column(String(20))
+    subject_id: Mapped[str] = mapped_column(String(120))
+    consent_type: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20))
+    source: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    policy_version: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    policy_url: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    metadata_json: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
 
 
 class Conversation(Base, TenantMixin):
@@ -377,6 +612,7 @@ class Conversation(Base, TenantMixin):
     status: Mapped[str] = mapped_column(String(20), default="OPEN")
     last_message_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     last_human_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    last_read_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     metadata_json: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
 
 class BroadcastCampaign(Base, TenantMixin):
@@ -421,6 +657,7 @@ class ConversationMessage(Base, TenantMixin):
     phone: Mapped[str] = mapped_column(String(50), index=True)
     role: Mapped[str] = mapped_column(String(10))  # human / ai
     content: Mapped[str] = mapped_column(String)
+    external_message_id: Mapped[Optional[str]] = mapped_column(String(120), nullable=True, index=True)
     conversation_id: Mapped[Optional[str]] = mapped_column(ForeignKey("conversations.id"), nullable=True, index=True)
     channel: Mapped[Optional[MessageChannel]] = mapped_column(
         PgEnum(MessageChannel, name="message_channel_enum", create_type=False),
@@ -435,7 +672,40 @@ class ConversationMessage(Base, TenantMixin):
         nullable=True,
     )
     payload: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    delivery_status: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    delivery_status_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    delivery_error_code: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    delivery_error_title: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     display_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+
+
+class MessageEntity(Base, TenantMixin):
+    __tablename__ = "message_entities"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    conversation_message_id: Mapped[int] = mapped_column(
+        ForeignKey("conversation_messages.id"), nullable=False, index=True
+    )
+    entity_type: Mapped[str] = mapped_column(String(20))
+    value: Mapped[str] = mapped_column(String(320))
+    masked_value: Mapped[Optional[str]] = mapped_column(String(320), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+
+
+class MessageStatusEvent(Base, TenantMixin):
+    __tablename__ = "message_status_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    conversation_message_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("conversation_messages.id"), nullable=True, index=True
+    )
+    external_message_id: Mapped[str] = mapped_column(String(120), index=True)
+    status: Mapped[str] = mapped_column(String(20))
+    status_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    error_code: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    error_title: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    raw_payload: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
 
 
@@ -446,3 +716,4 @@ class MarketingOptOut(Base, TenantMixin):
     phone: Mapped[str] = mapped_column(String(50), index=True)
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("now()"))
+from pgvector.sqlalchemy import Vector

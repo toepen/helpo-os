@@ -34,6 +34,7 @@ from app.core.notifications import notify_customer_message, notify_order_event
 from app.core.order_utils import ensure_order_code
 from app.core.appointments import build_appointment_status_message, get_appointment_copy
 from app.core.redis import set_shop_draft, get_last_order_for_phone
+from app.core.consent import check_customer_consent
 from app.core.whatsapp_utils import (
     download_media,
     get_media_url,
@@ -60,6 +61,25 @@ from app.domain.models import (
 from app.worker.marketing import process_unsubscribe
 
 router = APIRouter()
+
+
+def _summarize_output(payload: dict) -> str:
+    if not payload:
+        return ""
+    if payload.get("text") and isinstance(payload.get("text"), dict):
+        return payload["text"].get("body") or ""
+    if payload.get("interactive") and isinstance(payload.get("interactive"), dict):
+        body = payload["interactive"].get("body", {}).get("text") or ""
+        return body
+    if payload.get("template"):
+        template = payload.get("template") or {}
+        return template.get("name") or ""
+    if payload.get("image"):
+        return (payload.get("image") or {}).get("caption") or ""
+    if payload.get("document"):
+        doc = payload.get("document") or {}
+        return doc.get("caption") or doc.get("filename") or ""
+    return ""
 
 
 @router.post("/process")
@@ -89,7 +109,13 @@ async def process_task(
         phone = payload.get("phone")
         if not template or not phone or not tenant_id:
             return {"status": "invalid_broadcast"}
-        await send_template_message(phone, template, payload.get("phone_id") or tenant_id, components=payload.get("components"))
+        await send_template_message(
+            phone,
+            template,
+            phone_id=payload.get("phone_id"),
+            components=payload.get("components"),
+            tenant_id=tenant_id,
+        )
         return {"status": "broadcast_sent"}
 
     # Extract Message details
@@ -115,6 +141,47 @@ async def process_task(
     tenant_config = await get_tenant_config(tenant_id)
     tenant_settings = await get_tenant_settings(tenant_id)
 
+    preferred_locale = None
+    try:
+        locale_row = await db.execute(
+            select(Customer.preferred_locale).where(
+                Customer.phone_id == sender_phone,
+                Customer.tenant_id == tenant_id,
+            )
+        )
+        preferred_locale = locale_row.scalar_one_or_none()
+    except Exception:
+        preferred_locale = None
+    consent_locale = preferred_locale or (tenant_settings.locale if tenant_settings else None) or "de"
+    consent_exempt = bool(text_body and (text_body.startswith("WEB_ORDER:") or text_body.startswith("TRACK_ORDER:")))
+    consent_result = {"consents": {}, "required": {}}  # default for later voice gating
+    if not consent_exempt:
+        consent_result = await check_customer_consent(
+            db,
+            tenant_id=tenant_id,
+            customer_phone=sender_phone,
+            text=text_body,
+            locale=consent_locale,
+            settings_row=tenant_settings,
+            source="FIRST_MESSAGE",
+        )
+        if not consent_result.get("allowed"):
+            await notify_customer_message(
+                tenant_id,
+                sender_phone,
+                consent_result.get("response") or "Einwilligung erforderlich.",
+            )
+            return {"status": "consent_required"}
+        if consent_result.get("decision") == "GRANTED" and not (consent_result.get("text") or "").strip():
+            await notify_customer_message(
+                tenant_id,
+                sender_phone,
+                "Danke! Wie kann ich dir helfen?",
+            )
+            return {"status": "consent_granted"}
+        if consent_result.get("text") is not None:
+            text_body = consent_result["text"]
+
     input_is_audio = msg_type == "audio"
     if input_is_audio:
         audio_id = (message.get("audio") or {}).get("id")
@@ -127,17 +194,6 @@ async def process_task(
             if not media_url:
                 raise ValueError("Missing media url")
             audio_bytes = await download_media(media_url)
-            preferred_locale = None
-            try:
-                locale_row = await db.execute(
-                    select(Customer.preferred_locale).where(
-                        Customer.phone_id == sender_phone,
-                        Customer.tenant_id == tenant_id,
-                    )
-                )
-                preferred_locale = locale_row.scalar_one_or_none()
-            except Exception:
-                preferred_locale = None
             voice_config = tenant_settings.voice_config if tenant_settings else {}
             voice_language = None
             if isinstance(voice_config, dict):
@@ -168,6 +224,7 @@ async def process_task(
                     "sender_type": MessageSender.USER,
                     "direction": MessageDirection.INBOUND,
                     "content": user_preview,
+                    "external_message_id": message.get("id"),
                     "payload": payload_hint,
                 }
             ],
@@ -506,6 +563,7 @@ async def process_task(
 
     cached_state = await get_state(tenant_id, sender_phone) or {}
     cache_hit = bool(cached_state)
+    test_outputs: list[dict] = []
 
     initial_state = {
         "messages": prior_messages + [HumanMessage(content=text_body)],
@@ -531,6 +589,7 @@ async def process_task(
         "extracted_entities": cached_state.get("extracted_entities"),
         "detected_locale": cached_state.get("detected_locale"),
         "state_loaded_from_cache": cache_hit,
+        "test_outputs": test_outputs,
     }
 
     task_execution_count = int(request.headers.get("X-CloudTasks-TaskExecutionCount", 0))
@@ -540,8 +599,9 @@ async def process_task(
         agent_app = await get_agent_app(tenant_id)
         result = await agent_app.ainvoke(initial_state)
         ai_response = result["messages"][-1].content
+        has_tool_outputs = bool(test_outputs)
 
-        if ai_response:
+        if ai_response and not has_tool_outputs:
             url_matches = re.findall(r"https?://\\S+", ai_response)
             if url_matches:
                 stripped = ai_response.strip()
@@ -552,6 +612,9 @@ async def process_task(
         reply_mode = (tenant_settings.reply_mode if tenant_settings else "TEXT") or "TEXT"
         reply_mode = reply_mode.upper()
         sent_text = False
+        consents = consent_result.get("consents") or {}
+        required = consent_result.get("required") or {}
+        voice_allowed = not required.get("llm_voice") or consents.get("llm_voice", False)
         voice_config = tenant_settings.voice_config if tenant_settings else {}
         if not isinstance(voice_config, dict):
             voice_config = {}
@@ -566,6 +629,8 @@ async def process_task(
             allow_voice = False
         else:
             allow_voice = allow_voice and input_is_audio
+        if not voice_allowed:
+            allow_voice = False
         has_link = bool(ai_response and re.search(r"https?://\\S+", ai_response))
         max_tts_chars = voice_config.get("max_tts_chars")
         try:
@@ -574,7 +639,7 @@ async def process_task(
             max_tts_chars = None
         if max_tts_chars and ai_response and len(ai_response) > max_tts_chars:
             allow_voice = False
-        if ai_response and allow_voice:
+        if ai_response and allow_voice and not has_tool_outputs:
             try:
                 voice = voice_config.get("voice")
                 if voice not in {"alloy", "shimmer", "nova"}:
@@ -583,14 +648,19 @@ async def process_task(
                 if not has_link or link_handling != "text_only":
                     audio_bytes = await generate_voice_reply(ai_response, voice=voice or "alloy")
                     media_id = await upload_media_bytes(audio_bytes, "audio/mpeg", tenant_id)
-                    await send_whatsapp_audio(sender_phone, media_id, tenant_id)
+                    await send_whatsapp_audio(sender_phone, media_id, tenant_id=tenant_id)
             except Exception:
                 reply_mode = "TEXT" if reply_mode == "VOICE" else reply_mode
-        if ai_response and (reply_mode in {"TEXT", "BOTH"} or not allow_voice or has_link):
-            await send_whatsapp_message(sender_phone, ai_response, tenant_id)
+        send_response = None
+        if ai_response and not has_tool_outputs and (reply_mode in {"TEXT", "BOTH"} or not allow_voice or has_link):
+            send_response = await send_whatsapp_message(
+                sender_phone, ai_response, tenant_id=tenant_id, state_outputs=test_outputs
+            )
             sent_text = True
-        if not sent_text and not ai_response:
-            await send_whatsapp_message(sender_phone, "Danke! Wie kann ich dir helfen?", tenant_id)
+        if not sent_text and not ai_response and not has_tool_outputs:
+            send_response = await send_whatsapp_message(
+                sender_phone, "Danke! Wie kann ich dir helfen?", tenant_id=tenant_id
+            )
 
         # 4. Persist updated history/state to DB (simple transcript)
         try:
@@ -598,21 +668,48 @@ async def process_task(
         except Exception:
             pass
         try:
-            log_text = ai_response or "Danke! Wie kann ich dir helfen?"
-            await record_conversation_messages(
-                db,
-                tenant_id=tenant_id,
-                channel=MessageChannel.WHATSAPP,
-                external_id=sender_phone,
-                messages=[
+            outbound_messages: list[dict] = []
+            if test_outputs:
+                for payload in test_outputs:
+                    meta = payload.get("_meta") or {}
+                    wamid = meta.get("wamid")
+                    outbound_messages.append(
+                        {
+                            "sender_type": MessageSender.BOT,
+                            "direction": MessageDirection.OUTBOUND,
+                            "content": _summarize_output(payload),
+                            "payload": payload,
+                            "external_message_id": wamid,
+                            "delivery_status": "sent" if wamid else None,
+                            "delivery_status_at": datetime.utcnow() if wamid else None,
+                        }
+                    )
+            else:
+                log_text = ai_response or "Danke! Wie kann ich dir helfen?"
+                wamid = None
+                if isinstance(send_response, dict):
+                    messages_resp = send_response.get("messages") or []
+                    if messages_resp:
+                        wamid = messages_resp[0].get("id")
+                outbound_messages.append(
                     {
                         "sender_type": MessageSender.BOT,
                         "direction": MessageDirection.OUTBOUND,
                         "content": log_text,
+                        "external_message_id": wamid,
+                        "delivery_status": "sent" if wamid else None,
+                        "delivery_status_at": datetime.utcnow() if wamid else None,
                     }
-                ],
-                publish=True,
-            )
+                )
+            if outbound_messages:
+                await record_conversation_messages(
+                    db,
+                    tenant_id=tenant_id,
+                    channel=MessageChannel.WHATSAPP,
+                    external_id=sender_phone,
+                    messages=outbound_messages,
+                    publish=True,
+                )
         except Exception:
             pass
         try:

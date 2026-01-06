@@ -4,43 +4,42 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 
 from app.core.database import AsyncSessionLocal
-from app.domain.models import Order, PaymentStatus
+from app.core.order_lifecycle import is_order_expired, resolve_archive_action, resolve_lifecycle_config
+from app.core.tenant_settings import get_tenant_settings
+from app.domain.models import Order
 
 RETENTION_DAYS = 14
-AUTO_CANCEL_HOURS = 24
-
 
 async def run_nightly_scrub():
     """
     Anonymizes customer data for orders older than RETENTION_DAYS.
     Keeps city/zip for analytics; scrubs street/name and phone hash.
     """
-    cancel_cutoff = datetime.utcnow() - timedelta(hours=AUTO_CANCEL_HOURS)
     cutoff_date = datetime.utcnow() - timedelta(days=RETENTION_DAYS)
-    print(f"🧹 Starting auto-cancel for unpaid orders before {cancel_cutoff}...")
+    print("🧹 Starting auto-archive for expired orders...")
     print(f"🧹 Starting PII Scrub for orders before {cutoff_date}...")
 
     async with AsyncSessionLocal() as db:
-        cancel_query = select(Order).where(
-            Order.created_at < cancel_cutoff,
-            Order.status.in_(["NEW", "COOKING", "READY", "ON_HOLD"]),
-            Order.payment_status.in_(
-                [
-                    PaymentStatus.UNPAID,
-                    PaymentStatus.PENDING,
-                    PaymentStatus.FAILED,
-                    PaymentStatus.ON_HOLD,
-                ]
-            ),
-        )
-        cancel_result = await db.execute(cancel_query)
-        cancel_orders = cancel_result.scalars().all()
-        cancelled_count = 0
-        for order in cancel_orders:
-            order.status = "CANCELLED"
-            if hasattr(order, "delivery_status"):
+        candidate_query = select(Order).where(Order.status.in_(["NEW", "COOKING", "READY", "ON_HOLD"]))
+        result = await db.execute(candidate_query)
+        candidates = result.scalars().all()
+        tenant_cache: dict[str, object] = {}
+        archived_count = 0
+        for order in candidates:
+            settings_obj = tenant_cache.get(order.tenant_id)
+            if settings_obj is None:
+                settings_obj = await get_tenant_settings(db, order.tenant_id)
+                tenant_cache[order.tenant_id] = settings_obj
+            config = resolve_lifecycle_config(settings_obj)
+            if not config.auto_archive_enabled:
+                continue
+            if not is_order_expired(order, settings_obj):
+                continue
+            action = resolve_archive_action(order, settings_obj)
+            order.status = action
+            if hasattr(order, "delivery_status") and action == "CANCELLED":
                 order.delivery_status = "CANCELLED"
-            cancelled_count += 1
+            archived_count += 1
 
         query = select(Order).where(Order.created_at < cutoff_date, Order.delivery_address_json != None)
         result = await db.execute(query)
@@ -60,7 +59,7 @@ async def run_nightly_scrub():
             count += 1
 
         await db.commit()
-        print(f"✅ Auto-cancelled {cancelled_count} unpaid orders.")
+        print(f"✅ Auto-archived {archived_count} orders.")
         print(f"✅ Scrubbed {count} orders.")
 
 

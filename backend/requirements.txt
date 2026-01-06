@@ -8,6 +8,12 @@ google-cloud-secret-manager
 cloud-sql-python-connector[asyncpg]
 google-cloud-storage
 langchain-openai
+langchain-google-genai
+pgvector
+pypdf
+pytesseract
+pillow
+python-magic
 langgraph
 httpx
 python-multipart
@@ -22,3 +28,4 @@ pillow
 pdf2image
 stripe
 pytz
+cryptography

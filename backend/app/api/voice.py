@@ -43,6 +43,33 @@ class VoiceTestPayload(BaseModel):
     notes: Optional[str] = None
 
 
+def _parse_iso_datetime(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except Exception:
+        return None
+
+
+def _voice_addon_active(settings_obj: TenantSettings) -> bool:
+    entitlements = settings_obj.entitlements or {}
+    voice = entitlements.get("voice_assistant") if isinstance(entitlements, dict) else None
+    if not isinstance(voice, dict):
+        return False
+    status = voice.get("status")
+    if status == "active":
+        return True
+    if status == "trial":
+        trial_ends = _parse_iso_datetime(voice.get("trial_ends_at"))
+        if not isinstance(trial_ends, datetime):
+            return False
+        if trial_ends.tzinfo:
+            return trial_ends > datetime.now(trial_ends.tzinfo)
+        return trial_ends > datetime.utcnow()
+    return False
+
+
 @router.get("/voice/settings")
 async def get_voice_settings(
     tenant_id: str = Depends(get_current_tenant_id),
@@ -53,6 +80,8 @@ async def get_voice_settings(
         raise HTTPException(status_code=403, detail="Settings access disabled for this tenant.")
     if settings_obj.feature_flags and settings_obj.feature_flags.get("voice_assistant") is False:
         raise HTTPException(status_code=403, detail="Voice assistant disabled for this tenant.")
+    if not _voice_addon_active(settings_obj):
+        raise HTTPException(status_code=402, detail="Voice add-on required.")
     return {
         "reply_mode": settings_obj.reply_mode or "TEXT",
         "locale": settings_obj.locale or "de",
@@ -72,6 +101,8 @@ async def update_voice_settings(
         raise HTTPException(status_code=403, detail="Settings access disabled for this tenant.")
     if settings_obj.feature_flags and settings_obj.feature_flags.get("voice_assistant") is False:
         raise HTTPException(status_code=403, detail="Voice assistant disabled for this tenant.")
+    if not _voice_addon_active(settings_obj):
+        raise HTTPException(status_code=402, detail="Voice add-on required.")
 
     if payload.reply_mode:
         normalized = payload.reply_mode.upper()
@@ -97,6 +128,8 @@ async def provision_voice_agent(
     settings_obj = await get_or_create_tenant_settings(db, tenant_id)
     if settings_obj.feature_flags and settings_obj.feature_flags.get("voice_assistant") is False:
         raise HTTPException(status_code=403, detail="Voice assistant disabled for this tenant.")
+    if not _voice_addon_active(settings_obj):
+        raise HTTPException(status_code=402, detail="Voice add-on required.")
 
     tenant = await db.get(Tenant, tenant_id)
     if not tenant:
@@ -118,6 +151,28 @@ async def provision_voice_agent(
     settings_obj.voice_config = voice_cfg
     await db.commit()
     return {"status": "provisioned", "agent_id": agent_id}
+
+
+@router.post("/voice/addon/activate")
+async def activate_voice_addon(
+    tenant_id: str = Depends(get_current_tenant_id),
+    db: AsyncSession = Depends(get_db),
+):
+    settings_obj = await get_or_create_tenant_settings(db, tenant_id)
+    entitlements = settings_obj.entitlements or {}
+    if not isinstance(entitlements, dict):
+        entitlements = {}
+    voice = entitlements.get("voice_assistant") if isinstance(entitlements.get("voice_assistant"), dict) else {}
+    status = voice.get("status")
+    if status in {"active", "trial"}:
+        return {"status": status, "entitlements": entitlements}
+
+    trial_ends_at = (datetime.utcnow() + timedelta(days=7)).isoformat() + "Z"
+    entitlements["voice_assistant"] = {"status": "trial", "trial_ends_at": trial_ends_at}
+    settings_obj.entitlements = entitlements
+    await db.commit()
+    await db.refresh(settings_obj)
+    return {"status": "trial", "entitlements": entitlements}
 
 
 async def _check_slot_available(db: AsyncSession, settings_row: TenantSettings, date_str: str, time_str: str, party_size: int | None):

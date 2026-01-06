@@ -1,5 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { useAuth } from "@/hooks/use-auth";
+import { ensureFirebaseAuth } from "@/lib/firebase";
 
 export type TenantSettings = {
   opening_hours: string;
@@ -19,6 +21,8 @@ export type TenantSettings = {
     handover_keywords?: string[];
     max_tts_chars?: number;
     link_handling?: string;
+    owner_summary_mode?: "TEXT" | "VOICE";
+    owner_summary_emergency_only?: boolean;
     note?: string;
     agent_id?: string;
     phone_number?: string;
@@ -54,17 +58,55 @@ export type TenantSettings = {
     paypal_sandbox_enabled?: boolean;
     sells_alcohol?: boolean;
   };
-  feature_flags?: Record<string, boolean>;
+  feature_flags?: Record<string, any>;
+  menu_source?: {
+    current?: {
+      type?: string;
+      source_url?: string;
+      stored_url?: string;
+      filename?: string;
+      content_type?: string;
+      updated_at?: string;
+    };
+    history?: Array<{
+      type?: string;
+      source_url?: string;
+      stored_url?: string;
+      filename?: string;
+      content_type?: string;
+      updated_at?: string;
+    }>;
+  };
   ui_theme?: {
     primary_color?: string;
     accent_color?: string;
     font_family?: string;
   };
+  entitlements?: {
+    voice_assistant?: {
+      status?: "inactive" | "trial" | "active";
+      trial_ends_at?: string;
+    };
+  };
+  data_region?: string | null;
+  message_storage_mode?: "redacted" | "metadata_only" | "full";
+  message_retention_days?: number;
+  consent_policy_url?: string | null;
+  consent_policy_version?: string | null;
+  consent_require_whatsapp?: boolean;
+  consent_require_llm_text?: boolean;
+  consent_require_llm_voice?: boolean;
+  consent_require_llm_vision?: boolean;
+  consent_admin_accepted_at?: string | null;
 };
 
 export const useTenantSettings = () => {
+  const { user, isLoading } = useAuth();
+  const auth = ensureFirebaseAuth();
+  const hasAuthUser = Boolean(auth?.currentUser);
   return useQuery({
-    queryKey: ["settings"],
+    queryKey: ["settings", user?.tenantId || "unknown"],
     queryFn: async () => (await api.get("/api/menu/settings")).data as TenantSettings,
+    enabled: Boolean(user?.tenantId) && !isLoading && hasAuthUser,
   });
 };

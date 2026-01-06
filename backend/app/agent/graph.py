@@ -5,7 +5,7 @@ from typing import List, Optional, TypedDict
 from uuid import uuid4
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
-from langchain_openai import ChatOpenAI
+from app.core.llm import get_chat_model
 from langgraph.graph import END, StateGraph
 from sqlalchemy import select
 from pydantic import BaseModel, Field
@@ -23,6 +23,8 @@ from app.agent.tools import (
     lookup_item_details,
     find_menu_item,
     find_menu_items,
+    get_faq_answer,
+    get_knowledge_answer,
     upsert_customer,
     get_customer_last_order_summary,
     set_customer_last_order_summary,
@@ -125,7 +127,7 @@ async def _send_menu_preview(state: AgentState, tenant_id: str, *, link_only: bo
                 to=state["customer_phone"],
                 document_url=menu_url,
                 caption="Hier ist unsere aktuelle Speisekarte als PDF.",
-                phone_id=settings.WHATSAPP_PHONE_ID,
+                tenant_id=tenant_id,
                 **_test_flags(state),
             )
         else:
@@ -133,7 +135,7 @@ async def _send_menu_preview(state: AgentState, tenant_id: str, *, link_only: bo
                 to=state["customer_phone"],
                 image_url=menu_url,
                 caption="Hier ist unsere aktuelle Speisekarte! 🌯",
-                phone_id=settings.WHATSAPP_PHONE_ID,
+                tenant_id=tenant_id,
                 **_test_flags(state),
             )
 
@@ -272,7 +274,7 @@ async def _send_cart_review(state: AgentState, tenant_id: str):
             {"id": "checkout_confirm", "title": "Zur Kasse"},
             {"id": "checkout_continue", "title": "Weiter bestellen"},
         ],
-        phone_id=settings.WHATSAPP_PHONE_ID,
+        tenant_id=tenant_id,
         **_test_flags(state),
     )
 
@@ -289,7 +291,7 @@ async def _offer_cart_button(state: AgentState, tenant_id: str):
             {"id": "show_cart", "title": "Warenkorb anzeigen"},
             {"id": "checkout_confirm", "title": "Zur Kasse"},
         ],
-        phone_id=settings.WHATSAPP_PHONE_ID,
+        tenant_id=tenant_id,
         **_test_flags(state),
     )
 
@@ -378,7 +380,7 @@ async def _parse_quantity_with_llm(text: str) -> Optional[int]:
     class QuantityExtraction(BaseModel):
         quantity: Optional[int] = Field(default=None, ge=1)
 
-    llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+    llm = get_chat_model(model=settings.LLM_MODEL, temperature=0)
     extractor = llm.with_structured_output(QuantityExtraction)
     result = await extractor.ainvoke(
         [
@@ -407,7 +409,7 @@ async def _extract_appointment_details(text: str) -> dict:
         customer_name: Optional[str] = None
         notes: Optional[str] = None
 
-    llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+    llm = get_chat_model(model=settings.LLM_MODEL, temperature=0)
     extractor = llm.with_structured_output(AppointmentDetails)
     today = datetime.now().strftime("%Y-%m-%d")
     result = await extractor.ainvoke(
@@ -451,7 +453,7 @@ async def _classify_intent_and_entities(text: str):
     if str(text).startswith("SYSTEM_EVENT:"):
         return None
 
-    llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+    llm = get_chat_model(model=settings.LLM_MODEL, temperature=0)
     extractor = llm.with_structured_output(IntentResult)
     result = await extractor.ainvoke(
         [
@@ -670,6 +672,37 @@ async def node_agent(state: AgentState):
     )
     web_ordering_only = True
 
+    if (
+        detected_intent in {"faq", "other"}
+        and not menu_requested
+        and not appointment_requested
+        and not state.get("order_cart")
+        and not state.get("pending_cart")
+    ):
+        locale = state.get("detected_locale") or state.get("locale")
+        faq = await get_faq_answer(tenant_id, str(last_msg_content), locale=locale)
+        if faq and faq.get("answer"):
+            await send_whatsapp_message(
+                state["customer_phone"],
+                faq["answer"],
+                tenant_id,
+                **_test_flags(state),
+            )
+            return {"messages": []}
+        knowledge = await get_knowledge_answer(tenant_id, str(last_msg_content))
+        if knowledge and knowledge.get("answer"):
+            excerpt = knowledge["answer"].strip()
+            if len(excerpt) > 700:
+                excerpt = excerpt[:700].rsplit(" ", 1)[0] + "..."
+            source = knowledge.get("source_title") or "Wissensbasis"
+            await send_whatsapp_message(
+                state["customer_phone"],
+                f"{excerpt}\n\nQuelle: {source}",
+                tenant_id,
+                **_test_flags(state),
+            )
+            return {"messages": []}
+
     if detected_intent == "appointment" or appointment_requested or state.get("pending_appointment"):
         settings_row = await get_tenant_settings(tenant_id)
         if settings_row and settings_row.feature_flags and settings_row.feature_flags.get("appointments") is False:
@@ -800,7 +833,7 @@ async def node_agent(state: AgentState):
                                 {"id": f"appt_confirm:{appointment.id}", "title": "Bestätigen"},
                                 {"id": f"appt_decline:{appointment.id}", "title": "Ablehnen"},
                             ],
-                            phone_id=settings.WHATSAPP_PHONE_ID,
+                            tenant_id=tenant_id,
                         )
                 await send_whatsapp_message(
                     state["customer_phone"],
@@ -926,7 +959,7 @@ async def node_agent(state: AgentState):
                         {"id": "confirm_reorder", "title": "Ja, bitte"},
                         {"id": "cancel_reorder", "title": "Nein"},
                     ],
-                    phone_id=settings.WHATSAPP_PHONE_ID,
+                    tenant_id=tenant_id,
                     **_test_flags(state),
                 )
                 return {"pending_reorder": {"items": items}}
@@ -951,7 +984,7 @@ async def node_agent(state: AgentState):
                 to=state["customer_phone"],
                 body_text=text,
                 buttons=buttons,
-                phone_id=settings.WHATSAPP_PHONE_ID,
+                tenant_id=tenant_id,
                 **_test_flags(state),
             )
             return {"messages": [AIMessage(content=text)], "pending_reorder": {"options": candidates[:3]}}
@@ -975,7 +1008,7 @@ async def node_agent(state: AgentState):
                     {"id": "confirm_add", "title": "Ja, hinzufügen"},
                     {"id": "cancel_add", "title": "Nein, ändern"},
                 ],
-                phone_id=settings.WHATSAPP_PHONE_ID,
+                tenant_id=tenant_id,
                 **_test_flags(state),
             )
             return {"pending_cart": pending}
@@ -1028,7 +1061,7 @@ async def node_agent(state: AgentState):
                     {"id": "confirm_add", "title": "Ja, hinzufügen"},
                     {"id": "cancel_add", "title": "Nein, ändern"},
                 ],
-                phone_id=settings.WHATSAPP_PHONE_ID,
+                tenant_id=tenant_id,
                 **_test_flags(state),
             )
             return {"pending_cart": pending, "next_step": None}
@@ -1127,7 +1160,7 @@ async def node_agent(state: AgentState):
                             {"id": "confirm_reorder", "title": "Ja, bitte"},
                             {"id": "cancel_reorder", "title": "Nein"},
                         ],
-                        phone_id=settings.WHATSAPP_PHONE_ID,
+                        tenant_id=tenant_id,
                         **_test_flags(state),
                     )
                     return {"pending_reorder": {"items": items}}
@@ -1160,7 +1193,7 @@ async def node_agent(state: AgentState):
                                 {"id": "confirm_reorder", "title": "Ja, bitte"},
                                 {"id": "cancel_reorder", "title": "Nein"},
                             ],
-                            phone_id=settings.WHATSAPP_PHONE_ID,
+                            tenant_id=tenant_id,
                             **_test_flags(state),
                         )
                         return {"pending_reorder": {"items": items}}
@@ -1186,7 +1219,7 @@ async def node_agent(state: AgentState):
                         {"id": "checkout_confirm", "title": "Zur Kasse"},
                         {"id": "checkout_continue", "title": "Weiter bestellen"},
                     ],
-                    phone_id=settings.WHATSAPP_PHONE_ID,
+                    tenant_id=tenant_id,
                     **_test_flags(state),
                 )
                 return {"order_cart": merged_cart, "pending_reorder": None}
@@ -1224,7 +1257,7 @@ async def node_agent(state: AgentState):
                     {"id": "checkout_confirm", "title": "Zur Kasse"},
                     {"id": "checkout_continue", "title": "Weiter bestellen"},
                 ],
-                phone_id=settings.WHATSAPP_PHONE_ID,
+                tenant_id=tenant_id,
                 **_test_flags(state),
             )
             return {
@@ -1248,7 +1281,7 @@ async def node_agent(state: AgentState):
                 {"id": "confirm_add", "title": "Ja, hinzufügen"},
                 {"id": "cancel_add", "title": "Nein, ändern"},
             ],
-            phone_id=settings.WHATSAPP_PHONE_ID,
+            tenant_id=tenant_id,
             **_test_flags(state),
         )
         return {"next_step": "wait_for_add_confirm"}
@@ -1270,7 +1303,7 @@ async def node_agent(state: AgentState):
                         {"id": "fulfillment_delivery", "title": "🚚 Lieferung"},
                         {"id": "fulfillment_pickup", "title": "🏃 Abholung"},
                     ],
-                    phone_id=settings.WHATSAPP_PHONE_ID,
+                    tenant_id=tenant_id,
                     **_test_flags(state),
                 )
                 return {"next_step": "wait_for_fulfillment_choice", "checkout_confirmed": True}
@@ -1393,7 +1426,7 @@ async def node_agent(state: AgentState):
     if state.get("waiting_for_location"):
         if isinstance(last_msg_content, str) and "Standort senden" in last_msg_content:
             await request_live_location(
-                to=state["customer_phone"], phone_id=settings.WHATSAPP_PHONE_ID, **_test_flags(state)
+                to=state["customer_phone"], tenant_id=tenant_id, **_test_flags(state)
             )
             return {"messages": [AIMessage(content="Standort angefordert")], "waiting_for_location": True}
         if isinstance(last_msg_content, str) and "Adresse tippen" in last_msg_content:
@@ -1406,7 +1439,7 @@ async def node_agent(state: AgentState):
             return {"messages": [AIMessage(content="Adresse anfragen")], "waiting_for_location": True}
         if last_interactive.get("id") == "address_location":
             await request_live_location(
-                to=state["customer_phone"], phone_id=settings.WHATSAPP_PHONE_ID, **_test_flags(state)
+                to=state["customer_phone"], tenant_id=tenant_id, **_test_flags(state)
             )
             return {"messages": [AIMessage(content="Standort angefordert")], "waiting_for_location": True}
         if last_interactive.get("id") == "address_text":
@@ -1430,7 +1463,7 @@ async def node_agent(state: AgentState):
                 {"id": "address_location", "title": "📍 Standort senden"},
                 {"id": "address_text", "title": "⌨️ Adresse tippen"},
             ],
-            phone_id=settings.WHATSAPP_PHONE_ID,
+            tenant_id=tenant_id,
             **_test_flags(state),
         )
         return {"messages": [AIMessage(content="Adresse Option gesendet")], "waiting_for_location": True}
@@ -1471,7 +1504,7 @@ async def node_agent(state: AgentState):
         },
     ]
 
-    llm = ChatOpenAI(model="gpt-4-turbo", temperature=0).bind_tools(tool_specs)
+    llm = get_chat_model(model=settings.LLM_TOOL_MODEL, temperature=0).bind_tools(tool_specs)
     ai_msg = await llm.ainvoke(messages)
     response_text = ai_msg.content
 
@@ -1582,7 +1615,7 @@ async def node_agent(state: AgentState):
                                 {"id": "confirm_change", "title": "Ja, entfernen"},
                                 {"id": "cancel_change", "title": "Nein"},
                             ],
-                            phone_id=settings.WHATSAPP_PHONE_ID,
+                            tenant_id=tenant_id,
                             **_test_flags(state),
                         )
                         return {
@@ -1613,7 +1646,7 @@ async def node_agent(state: AgentState):
                                 {"id": "confirm_change", "title": "Ja, übernehmen"},
                                 {"id": "cancel_change", "title": "Nein"},
                             ],
-                            phone_id=settings.WHATSAPP_PHONE_ID,
+                            tenant_id=tenant_id,
                             **_test_flags(state),
                         )
                         return {
@@ -1636,7 +1669,7 @@ async def node_agent(state: AgentState):
                         {"id": "confirm_add", "title": "Ja, hinzufügen"},
                         {"id": "cancel_add", "title": "Nein, ändern"},
                     ],
-                    phone_id=settings.WHATSAPP_PHONE_ID,
+                    tenant_id=tenant_id,
                     **_test_flags(state),
                 )
                 return {"messages": [AIMessage(content=text)], "pending_cart": pending_items}
@@ -1689,7 +1722,7 @@ async def node_agent(state: AgentState):
                 {"id": "fulfillment_delivery", "title": "🚚 Lieferung"},
                 {"id": "fulfillment_pickup", "title": "🏃 Abholung"},
             ],
-            phone_id=settings.WHATSAPP_PHONE_ID,
+            tenant_id=tenant_id,
             **_test_flags(state),
         )
         return {"messages": [AIMessage(content="Fulfillment choice sent")], "next_step": "wait_for_fulfillment_choice"}
@@ -1753,7 +1786,7 @@ async def node_agent(state: AgentState):
                         {"id": "confirm_add", "title": "Ja, hinzufügen"},
                         {"id": "cancel_add", "title": "Nein, ändern"},
                     ],
-                    phone_id=settings.WHATSAPP_PHONE_ID,
+                    tenant_id=tenant_id,
                     **_test_flags(state),
                 )
                 return {"messages": [ai_msg], "pending_cart": pending_items}
@@ -1767,7 +1800,7 @@ async def node_agent(state: AgentState):
                 {"id": "confirm_order", "title": "Ja, bestellen"},
                 {"id": "change_order", "title": "Nein, ändern"},
             ],
-            phone_id=settings.WHATSAPP_PHONE_ID,
+            tenant_id=tenant_id,
             **_test_flags(state),
         )
     else:
@@ -1813,7 +1846,7 @@ async def node_ask_payment(state: AgentState):
         to=state["customer_phone"],
         body_text=f"Das macht insgesamt {total_text}. Wie möchtest du bezahlen?",
         buttons=buttons[:3],
-        phone_id=settings.WHATSAPP_PHONE_ID,
+        tenant_id=state["tenant_id"],
         **_test_flags(state),
     )
     return {"next_step": "wait_for_payment_selection", "payment_status": PaymentStatus.PENDING.value}
@@ -1865,7 +1898,7 @@ async def node_process_payment_selection(state: AgentState):
         await send_whatsapp_message(
             to=state["customer_phone"],
             text=f"Hier ist dein Link für Apple Pay / Karte / Klarna:\n{link}",
-            phone_id=settings.WHATSAPP_PHONE_ID,
+            tenant_id=state["tenant_id"],
             **_test_flags(state),
         )
         return {"payment_status": PaymentStatus.PENDING.value}
@@ -1947,7 +1980,7 @@ async def node_parse_order(state: AgentState):
     if not last_user:
         return {}
 
-    llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+    llm = get_chat_model(model=settings.LLM_MODEL, temperature=0)
     extractor = llm.with_structured_output(OrderExtraction)
     extracted = extractor.invoke(
         [

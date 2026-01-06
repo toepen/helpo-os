@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ensureFirebaseAuth } from "@/lib/firebase";
 import { QuickReplyToast } from "./quick-reply-toast";
 import { useTenantSettings } from "@/hooks/use-tenant-settings";
+import { useAuth } from "@/hooks/use-auth";
 
 type ToastItem = {
   id: string;
@@ -15,6 +16,7 @@ const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
 export const NotificationProvider = () => {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const { data: settings } = useTenantSettings();
+  const { user } = useAuth();
   const inboxEnabled = settings?.feature_flags?.inbox !== false;
 
   const addToast = (toast: ToastItem) => {
@@ -54,7 +56,9 @@ export const NotificationProvider = () => {
     tokenPromise
       .then((token) => {
         if (!token || !active) return;
-        source = new EventSource(`${API_BASE}/api/inbox/stream?token=${token}`);
+        const tenantId = user?.tenantId || "";
+        const tenantParam = tenantId ? `&tenant_id=${encodeURIComponent(tenantId)}` : "";
+        source = new EventSource(`${API_BASE}/api/inbox/stream?token=${token}${tenantParam}`);
         source.onmessage = (event) => {
           try {
             handleEvent(JSON.parse(event.data));
@@ -68,7 +72,7 @@ export const NotificationProvider = () => {
       active = false;
       if (source) source.close();
     };
-  }, [tokenPromise, inboxEnabled]);
+  }, [tokenPromise, inboxEnabled, user?.tenantId]);
 
   if (!inboxEnabled || !toasts.length) return null;
 

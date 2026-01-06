@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { ChevronDown, LogOut, Menu as MenuIcon, Search } from "lucide-react";
+import { ChevronDown, HelpCircle, LogOut, Menu as MenuIcon, Search } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,7 +13,7 @@ import { api } from "@/lib/api";
 import { NotificationProvider } from "@/components/notifications/notification-provider";
 
 export const DashboardLayout = () => {
-  const { logout, user } = useAuth();
+  const { logout, user, switchTenant, isSwitchingTenant, switchingTenantName } = useAuth();
   const { vertical } = useVertical();
   const { data: settings } = useTenantSettings();
   const navigate = useNavigate();
@@ -130,6 +130,13 @@ export const DashboardLayout = () => {
     return Array.from(grouped.entries());
   }, [navItems]);
 
+  const supportEmail = import.meta.env.VITE_SUPPORT_EMAIL as string | undefined;
+  const supportWhatsapp = import.meta.env.VITE_SUPPORT_WHATSAPP as string | undefined;
+  const supportStatusUrl = import.meta.env.VITE_SUPPORT_STATUS_URL as string | undefined;
+  const whatsappLink = supportWhatsapp
+    ? `https://wa.me/${supportWhatsapp.replace(/[^0-9]+/g, "")}`
+    : undefined;
+
   const SidebarContent = () => (
     <div className="flex flex-col h-full min-h-0 bg-slate-50 text-slate-800">
       <div className="p-4">
@@ -153,20 +160,43 @@ export const DashboardLayout = () => {
             </p>
           </div>
         </div>
-        <div className="mt-5 flex items-center justify-between rounded-xl bg-white px-3 py-2.5 text-sm shadow-sm ring-1 ring-slate-200">
-          <div className="flex items-center gap-2">
-            <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-slate-100 text-[11px] font-semibold text-slate-600">
-              {(user?.tenantName || vertical.label || "Workspace").slice(0, 1).toUpperCase()}
-            </span>
-            <div>
-              <p className="font-medium text-slate-800 leading-tight">
-                {user?.tenantName || `${vertical.label} Workspace`}
-              </p>
-              <p className="text-[11px] text-slate-400">Standort</p>
+        <details className="mt-5 group rounded-xl bg-white px-3 py-2.5 text-sm shadow-sm ring-1 ring-slate-200">
+          <summary className="flex cursor-pointer items-center justify-between list-none">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-slate-100 text-[11px] font-semibold text-slate-600">
+                {(user?.tenantName || vertical.label || "Workspace").slice(0, 1).toUpperCase()}
+              </span>
+              <div>
+                <p className="font-medium text-slate-800 leading-tight">
+                  {user?.tenantName || `${vertical.label} Workspace`}
+                </p>
+                <p className="text-[11px] text-slate-400">Standort</p>
+              </div>
             </div>
-          </div>
-          <ChevronDown className="h-4 w-4 text-slate-400" />
-        </div>
+            <ChevronDown className="h-4 w-4 text-slate-400 transition-transform group-open:rotate-180" />
+          </summary>
+          {user?.tenants?.length ? (
+            <div className="mt-3 border-t border-slate-100 pt-2">
+              {user.tenants.map((tenant) => (
+                <button
+                  key={tenant.tenantId}
+                  type="button"
+                  onClick={() => switchTenant(tenant.tenantId)}
+                  className={`flex w-full items-center justify-between rounded-lg px-2 py-2 text-left text-sm transition-colors ${
+                    tenant.tenantId === user.tenantId
+                      ? "bg-[color:var(--accent-50)] text-[color:var(--accent-700)]"
+                      : "text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  <span className="font-medium">{tenant.tenantName}</span>
+                  <span className="text-[10px] uppercase tracking-[0.2em] text-slate-400">
+                    {tenant.role}
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </details>
       </div>
 
       <nav className="flex-1 min-h-0 px-3 pb-3 space-y-3 overflow-y-auto">
@@ -218,13 +248,57 @@ export const DashboardLayout = () => {
       </nav>
 
       <div className="p-3 bg-slate-50">
+        <div className="mb-3 rounded-xl border border-slate-200 bg-white px-3 py-2.5 shadow-sm">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
+            <HelpCircle className="h-4 w-4 text-[color:var(--accent-500)]" />
+            Support
+          </div>
+          <p className="mt-1 text-xs text-slate-500">
+            Sofort Hilfe bei Ausfällen oder Fragen. Wir antworten schnell.
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {whatsappLink ? (
+              <a
+                className="inline-flex items-center rounded-lg bg-[color:var(--accent-600)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[color:var(--accent-700)]"
+                href={whatsappLink}
+                target="_blank"
+                rel="noreferrer"
+              >
+                WhatsApp
+              </a>
+            ) : null}
+            {supportEmail ? (
+              <a
+                className="inline-flex items-center rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:border-slate-300 hover:text-slate-900"
+                href={`mailto:${supportEmail}`}
+              >
+                E‑Mail
+              </a>
+            ) : null}
+            {supportStatusUrl ? (
+              <a
+                className="inline-flex items-center rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:border-slate-300 hover:text-slate-900"
+                href={supportStatusUrl}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Status
+              </a>
+            ) : null}
+          </div>
+          {!whatsappLink && !supportEmail && !supportStatusUrl ? (
+            <p className="mt-2 text-[11px] text-slate-400">
+              Support-Kontakt in `VITE_SUPPORT_EMAIL` oder `VITE_SUPPORT_WHATSAPP` setzen.
+            </p>
+          ) : null}
+        </div>
         <div className="flex items-center gap-3 mb-2 px-2">
           <div className="w-8 h-8 rounded-full bg-white shadow-sm flex items-center justify-center text-xs font-bold text-slate-700">
             {user?.email?.[0]?.toUpperCase() || "U"}
           </div>
           <div className="overflow-hidden">
             <p className="text-sm font-medium truncate text-slate-800">{user?.email}</p>
-            <p className="text-xs text-slate-500 truncate">Owner</p>
+            <p className="text-xs text-slate-500 truncate">{user?.role || "Owner"}</p>
           </div>
         </div>
         <Button
@@ -244,6 +318,11 @@ export const DashboardLayout = () => {
       className="flex min-h-screen bg-slate-100"
       style={settings?.ui_theme?.font_family ? { fontFamily: settings.ui_theme.font_family } : undefined}
     >
+      {isSwitchingTenant ? (
+        <div className="fixed right-6 top-20 z-50 rounded-full bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-lg">
+          Wechsel zu {switchingTenantName || "Standort"}...
+        </div>
+      ) : null}
       <NotificationProvider />
       <aside className="hidden md:flex w-72 flex-col fixed inset-y-0 z-50">
         <SidebarContent />
